@@ -40,6 +40,12 @@ class TinyASRPacksTest {
     }
 
     @Test
+    fun acceptsTarGzAliases() {
+        assertEquals("en-ru-uk.tzf.gz", tinyASRRemoteFileForName("en-ru-uk.tar.gz")?.fileName)
+        assertEquals("en-ru-uk.tzf.gz", tinyASRRemoteFileForName("en-ru-uk.tgz")?.fileName)
+    }
+
+    @Test
     fun returnsNullForUnsupportedLanguage() {
         assertNull(tinyASRSelectionForLocale(Locale.forLanguageTag("xx")))
     }

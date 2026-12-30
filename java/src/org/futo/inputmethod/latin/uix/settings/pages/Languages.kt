@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,8 +58,11 @@ import org.futo.inputmethod.latin.SubtypesSetting
 import org.futo.inputmethod.latin.uix.FileKind
 import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE
 import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_TINYASR
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_WHISPER
+import org.futo.inputmethod.latin.uix.voiceInputEnginePreferenceKeyFor
 import org.futo.inputmethod.latin.uix.ResourceHelper
 import org.futo.inputmethod.latin.uix.getSetting
+import org.futo.inputmethod.latin.uix.setSetting
 import org.futo.inputmethod.latin.uix.icon
 import org.futo.inputmethod.latin.uix.kindTitle
 import org.futo.inputmethod.latin.uix.namePreferenceKeyFor
@@ -76,6 +81,10 @@ import org.futo.inputmethod.latin.uix.theme.presets.DynamicDarkTheme
 import org.futo.inputmethod.latin.uix.urlEncode
 import org.futo.inputmethod.latin.utils.Dictionaries
 import org.futo.inputmethod.latin.utils.SubtypeLocaleUtils
+import org.futo.voiceinput.shared.tinyasr.TINYASR_PACKS
+import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
+import org.futo.voiceinput.shared.tinyasr.remote
+import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLocale
 import org.futo.inputmethod.latin.xlm.ModelPaths
 import org.futo.inputmethod.updates.openURI
 import java.util.Locale
@@ -362,6 +371,32 @@ data class LanguageOptions(
     val transformerModel: String?
 )
 
+data class TinyASRLanguageOption(
+    val selection: TinyASRPackSelection,
+    val displayName: String
+)
+
+private fun tinyASRLanguageDisplayName(language: String): String {
+    val locale = Locale.forLanguageTag(language)
+    val name = locale.getDisplayName()
+    val variant = when (language) {
+        "zh-Hans" -> "Simplified"
+        "zh-Hant" -> "Traditional"
+        "no-Bokmål" -> "Bokmål"
+        "no-Nynorsk" -> "Nynorsk"
+        "uz-Latn" -> "Latin"
+        "uz-Cyrl" -> "Cyrillic"
+        "ku-Kurmanji" -> "Kurmanji"
+        "ku-Sorani" -> "Sorani"
+        else -> null
+    }
+    return when {
+        variant != null -> "$name ($variant)"
+        name.isBlank() -> language
+        else -> "$name ($language)"
+    }
+}
+
 @Composable
 fun ConfirmResourceActionDialog(
     onDismissRequest: () -> Unit,
@@ -372,7 +407,11 @@ fun ConfirmResourceActionDialog(
 
     resourceKind: FileKind,
     isCurrentlySet: Boolean,
-    locale: Locale
+    locale: Locale,
+    tinyASROptions: List<TinyASRLanguageOption> = emptyList(),
+    onExploreTinyASR: (TinyASRLanguageOption) -> Unit = {},
+    engine: String = VOICE_INPUT_ENGINE_WHISPER,
+    onEngineSelected: (String) -> Unit = {}
 ) {
     val hasBuiltInFallback = if (resourceKind == FileKind.VoiceInput) {
         ResourceHelper.BuiltInVoiceInputFallbacks[locale.language] != null
@@ -382,6 +421,21 @@ fun ConfirmResourceActionDialog(
         true
     }
 
+    val expanded = remember { mutableStateOf(false) }
+    val selectedTinyASROption = remember(locale, tinyASROptions) {
+        val detected = tinyASRSelectionForLocale(locale)
+        mutableStateOf(
+            tinyASROptions.firstOrNull {
+                it.selection.pack.fileName == detected?.pack?.fileName &&
+                        it.selection.language == detected.language
+            } ?: tinyASROptions.firstOrNull { it.selection.language == "en" }
+                ?: tinyASROptions.firstOrNull()
+        )
+    }
+
+    val expandedEngine = remember { mutableStateOf(false) }
+    val selectedEngine = remember(engine) { mutableStateOf(engine) }
+
     AlertDialog(
         icon = {
             Icon(painterResource(id = resourceKind.icon()), contentDescription = null)
@@ -390,6 +444,7 @@ fun ConfirmResourceActionDialog(
             Text(text = "${locale.displayLanguage} - ${resourceKind.kindTitle(LocalResources.current)}")
         },
         text = {
+            Column {
             if (isCurrentlySet) {
                 Text(
                     text = when (resourceKind) {
@@ -419,6 +474,50 @@ fun ConfirmResourceActionDialog(
                     }
                 )
             }
+                if (resourceKind == FileKind.VoiceInput) {
+                    Box {
+                        TextButton(onClick = { expandedEngine.value = true }) {
+                            Text("Engine: ${if (selectedEngine.value == VOICE_INPUT_ENGINE_TINYASR) "TinyASR" else "Whisper"}")
+                        }
+                        DropdownMenu(
+                            expanded = expandedEngine.value,
+                            onDismissRequest = { expandedEngine.value = false }
+                        ) {
+                            listOf(VOICE_INPUT_ENGINE_WHISPER, VOICE_INPUT_ENGINE_TINYASR).forEach { engineOption ->
+                                DropdownMenuItem(
+                                    text = { Text(if (engineOption == VOICE_INPUT_ENGINE_TINYASR) "TinyASR" else "Whisper") },
+                                    onClick = {
+                                        selectedEngine.value = engineOption
+                                        expandedEngine.value = false
+                                        onEngineSelected(engineOption)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (selectedEngine.value == VOICE_INPUT_ENGINE_TINYASR && tinyASROptions.isNotEmpty()) {
+                    Box {
+                        TextButton(onClick = { expanded.value = true }) {
+                            Text("Language: ${selectedTinyASROption.value?.displayName ?: "Choose language"}")
+                        }
+                        DropdownMenu(
+                            expanded = expanded.value,
+                            onDismissRequest = { expanded.value = false }
+                        ) {
+                            tinyASROptions.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.displayName) },
+                                    onClick = {
+                                        selectedTinyASROption.value = option
+                                        expanded.value = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         },
         onDismissRequest = {
             onDismissRequest()
@@ -447,7 +546,15 @@ fun ConfirmResourceActionDialog(
 
                 }
             } else {
-                TextButton(onClick = { onExplore() }) {
+                TextButton(onClick = {
+                    val option = selectedTinyASROption.value
+                    if (selectedEngine.value == VOICE_INPUT_ENGINE_TINYASR && tinyASROptions.isNotEmpty() && option != null) {
+                        onExploreTinyASR(option)
+                    } else {
+                        onExplore()
+                    }
+                    onDismissRequest()
+                }) {
                     Text(stringResource(R.string.language_settings_resource_explore_online_button))
                 }
             }
@@ -578,44 +685,71 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
     }
 
     val multilingualBucket = useDataStore(MultilingualBucketSetting)
-    val voiceInputEngine = useDataStoreValue(VOICE_INPUT_ENGINE)
+    val tinyASLLanguageOptions = remember {
+        TINYASR_PACKS.flatMap { pack ->
+            pack.languages.map { language ->
+                TinyASRLanguageOption(
+                    TinyASRPackSelection(pack, language),
+                    tinyASRLanguageDisplayName(language)
+                )
+            }
+        }.sortedBy { it.displayName }
+    }
 
     val inputMethodKeys = remember(inputMethodList) { inputMethodList.keys.toList().sorted() }
 
     if (deleteDialogInfo.value != null) {
         val info = deleteDialogInfo.value!!
-        if (info.kind == FileKind.VoiceInput && voiceInputEngine == VOICE_INPUT_ENGINE_TINYASR) {
-            TinyASRDownloadDialog(
-                locale = info.locale,
-                onDismissRequest = { deleteDialogInfo.value = null }
-            )
-        } else {
-            ConfirmResourceActionDialog(
-                onDismissRequest = { deleteDialogInfo.value = null },
-                onExplore = {
-                    context.openURI(info.kind.getAddonUrlForLocale(info.locale), true)
-                    deleteDialogInfo.value = null
-                },
-                onDelete = {
-                    ResourceHelper.deleteResourceForLanguage(context, info.kind, info.locale)
-                    deleteDialogInfo.value = null
-                },
-                onImport = {
-                    openModelImporter(context)
-                    deleteDialogInfo.value = null
-                },
+        val engine = ResourceHelper.getVoiceInputEngine(context, info.locale)
+        ConfirmResourceActionDialog(
+            onDismissRequest = { deleteDialogInfo.value = null },
+            onExplore = {
+                val exploreUrl = if (info.kind == FileKind.VoiceInput && engine == VOICE_INPUT_ENGINE_TINYASR) {
+                    "https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models"
+                } else {
+                    info.kind.getAddonUrlForLocale(info.locale)
+                }
+                context.openURI(exploreUrl, true)
+                deleteDialogInfo.value = null
+            },
+            onDelete = {
+                ResourceHelper.deleteResourceForLanguage(context, info.kind, info.locale)
+                deleteDialogInfo.value = null
+            },
+            onImport = {
+                openModelImporter(context)
+                deleteDialogInfo.value = null
+            },
+            engine = engine,
+            onEngineSelected = { newEngine ->
+                runBlocking {
+                    context.setSetting(voiceInputEnginePreferenceKeyFor(info.locale), newEngine)
+                }
+            },
+            tinyASROptions = if (info.kind == FileKind.VoiceInput && engine == VOICE_INPUT_ENGINE_TINYASR) {
+                tinyASLLanguageOptions
+            } else {
+                emptyList()
+            },
+            onExploreTinyASR = { option ->
+                context.openURI(option.selection.pack.remote().url, true)
+                deleteDialogInfo.value = null
+            },
 
-                resourceKind = info.kind,
-                locale = info.locale,
-                isCurrentlySet = runBlocking {
+            resourceKind = info.kind,
+            locale = info.locale,
+            isCurrentlySet = if (info.kind == FileKind.VoiceInput && engine == VOICE_INPUT_ENGINE_TINYASR) {
+                ResourceHelper.tryFindingVoiceInputModelForLocale(context, info.locale) != null
+            } else {
+                runBlocking {
                     ResourceHelper.findFileForKind(
                         context,
                         info.locale,
                         info.kind
                     )?.exists() == true
                 }
-            )
-        }
+            }
+        )
     } else if (languageDeleteInfo.value != null) {
         val info = languageDeleteInfo.value!!
         ConfirmDeleteLanguageDialog(
@@ -661,16 +795,16 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
             val subtypes = inputMethodList[localeString]!!
 
             val locale = Subtypes.getLocale(localeString)
+            val engine = ResourceHelper.getVoiceInputEngine(context, locale)
 
             val name = Subtypes.getName(subtypes.first())
 
-            val voiceInputModelName = if (voiceInputEngine == VOICE_INPUT_ENGINE_TINYASR) {
+            val voiceInputModelName = if (engine == VOICE_INPUT_ENGINE_TINYASR) {
                 ResourceHelper.tinyASRModelNameForLocale(context, locale)
             } else {
-                ResourceHelper.tryFindingVoiceInputModelForLocale(
-                    context,
-                    locale
-                )?.name?.let { stringResource(it) }
+                ResourceHelper.tryFindingVoiceInputModelForLocale(context, locale)?.let {
+                    "${locale.displayLanguage.ifEmpty { locale.language }} (Whisper)"
+                }
             }
             val dictionaryName = runBlocking {
                 ResourceHelper.findKeyForLocaleAndKind(

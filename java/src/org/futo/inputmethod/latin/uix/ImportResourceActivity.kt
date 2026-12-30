@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.util.Log
 import android.view.inputmethod.InputMethodSubtype
 import androidx.activity.ComponentActivity
@@ -76,6 +77,10 @@ import org.futo.inputmethod.updates.openURI
 import org.futo.voiceinput.shared.BUILTIN_ENGLISH_MODEL
 import org.futo.voiceinput.shared.types.ModelFileFile
 import org.futo.voiceinput.shared.types.ModelLoader
+import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
+import org.futo.voiceinput.shared.tinyasr.TinyASRRemoteFile
+import org.futo.voiceinput.shared.tinyasr.importTinyASRFile
+import org.futo.voiceinput.shared.tinyasr.tinyASRRemoteFileForName
 import org.futo.voiceinput.shared.tinyasr.TinyASRModelLoader
 import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLocale
 import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLanguage
@@ -571,15 +576,31 @@ object ResourceHelper {
         return file
     }
 
+    private fun findTinyASRSelection(context: Context, locale: Locale): TinyASRPackSelection? {
+        val selectedLanguage = context.getSetting(tinyASRPackPreferenceKeyFor(locale), "")
+        return if (selectedLanguage.isNotEmpty()) {
+            tinyASRSelectionForLanguage(selectedLanguage)
+        } else {
+            tinyASRSelectionForLocale(locale)
+        }
+    }
+
+    fun getVoiceInputEngine(context: Context, locale: Locale): String {
+        val preferred = context.getSetting(voiceInputEnginePreferenceKeyFor(locale), "")
+        if (preferred.isNotEmpty()) return preferred
+
+        val tinyASRSelection = findTinyASRSelection(context, locale)
+        return if (tinyASRSelection != null && TinyASRModelLoader(tinyASRSelection).exists(context)) {
+            VOICE_INPUT_ENGINE_TINYASR
+        } else {
+            VOICE_INPUT_ENGINE_WHISPER
+        }
+    }
+
     fun tryFindingVoiceInputModelForLocale(context: Context, locale: Locale): ModelLoader? {
-        if (context.getSetting(VOICE_INPUT_ENGINE) == VOICE_INPUT_ENGINE_TINYASR) {
-            val selectedLanguage = context.getSetting(tinyASRPackPreferenceKeyFor(locale), "")
-            if (selectedLanguage.isNotEmpty()) {
-                tinyASRSelectionForLanguage(selectedLanguage)?.let {
-                    return TinyASRModelLoader(it)
-                }
-            }
-            return tinyASRSelectionForLocale(locale)?.let { TinyASRModelLoader(it) }
+        if (getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
+            val selection = findTinyASRSelection(context, locale) ?: return null
+            return TinyASRModelLoader(selection).takeIf { it.exists(context) }
         }
 
         val file = runBlocking { findFileForKind(context, locale, FileKind.VoiceInput) }
@@ -589,11 +610,13 @@ object ResourceHelper {
     }
 
     fun tinyASRModelNameForLocale(context: Context, locale: Locale): String? {
-        val storedName = runBlocking {
-            context.getSetting(tinyASRPackNamePreferenceKeyFor(locale), "")
-        }
-        if (storedName.isNotEmpty()) return storedName
-        return tinyASRSelectionForLocale(locale)?.pack?.fileName
+        if (getVoiceInputEngine(context, locale) != VOICE_INPUT_ENGINE_TINYASR) return null
+        val selection = findTinyASRSelection(context, locale) ?: return null
+        if (!TinyASRModelLoader(selection).exists(context)) return null
+
+        val languageName = Locale.forLanguageTag(selection.language).getDisplayName()
+            .ifEmpty { selection.language }
+        return "$languageName (TinyASR)"
     }
 
     fun tryOpeningCustomMainDictionaryForLocale(context: Context, locale: Locale): ReadOnlyBinaryDictionary? {
@@ -664,12 +687,14 @@ sealed class ItemBeingImported {
     data class SettingsBackup(val v: SettingsExporter.CfgFileMetadata) : ItemBeingImported()
     data class UserDictFile(val v: DetectedUserDictFile) : ItemBeingImported()
     data class CustomTheme(val v: ZipThemes.ThemeMetadataResult) : ItemBeingImported()
+    data class TinyASR(val remote: TinyASRRemoteFile) : ItemBeingImported()
 }
 
 class ImportResourceActivity : ComponentActivity() {
     private val themeOption: MutableState<ThemeOption?> = mutableStateOf(null)
     private val itemBeingImported: MutableState<ItemBeingImported?> = mutableStateOf(null)
     private var uri: Uri? = null
+    private val tinyASRImportError: MutableState<String> = mutableStateOf("")
 
     private fun normalizeFilename(name: String) = name.replace("/", "_").replace(":", "_").replace(" ", "_")
 
@@ -846,6 +871,31 @@ class ImportResourceActivity : ComponentActivity() {
                 }
             }
         }
+        is ItemBeingImported.TinyASR -> {
+            ScrollableList {
+                ScreenTitle(title = "Import TinyASR model")
+                Text("File: ${item.remote.fileName}")
+                if (tinyASRImportError.value.isNotEmpty()) {
+                    Text(tinyASRImportError.value)
+                }
+                Button(onClick = {
+                    lifecycleScope.launch {
+                        try {
+                            importTinyASRFile(applicationContext, uri!!, item.remote)
+                            GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
+                            finish()
+                        } catch (e: Exception) {
+                            tinyASRImportError.value = e.message ?: e.javaClass.simpleName
+                        }
+                    }
+                }) {
+                    Text("Import")
+                }
+                Button(onClick = { finish() }) {
+                    Text("Cancel")
+                }
+            }
+        }
         is ItemBeingImported.LanguageResource -> {
             ImportScreen(
                 fileKind = item.v,
@@ -936,6 +986,23 @@ class ImportResourceActivity : ComponentActivity() {
         null
     }
 
+    private fun getDisplayName(): String? {
+        val currentUri = uri ?: return null
+        contentResolver.query(
+            currentUri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) {
+                return cursor.getString(index)
+            }
+        }
+        return currentUri.lastPathSegment
+    }
+
     private fun detectChineseDict(input: InputStream): String? {
         var name: String? = null
         var version: Int? = null
@@ -955,6 +1022,14 @@ class ImportResourceActivity : ComponentActivity() {
     }
 
     private fun detectItemBeingImported(): ItemBeingImported? {
+        val tinyASRRemote = tinyASRRemoteFileForName(getDisplayName() ?: "")
+        val isGzip = getInputStream()?.use { input ->
+            input.read() == 0x1f && input.read() == 0x8b
+        } == true
+        if (tinyASRRemote != null && isGzip) {
+            return ItemBeingImported.TinyASR(tinyASRRemote)
+        }
+
         val languageResource = getInputStream()?.use { determineFileKind(it) }
         if(languageResource != null && languageResource.kind != FileKind.Invalid) return ItemBeingImported.LanguageResource(languageResource)
 
@@ -983,6 +1058,17 @@ class ImportResourceActivity : ComponentActivity() {
         itemBeingImported.value = detectItemBeingImported()
 
         val item = itemBeingImported.value
+        if (item is ItemBeingImported.TinyASR) {
+            lifecycleScope.launch {
+                try {
+                    importTinyASRFile(applicationContext, uri!!, item.remote)
+                    GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
+                    finish()
+                } catch (e: Exception) {
+                    tinyASRImportError.value = e.message ?: e.javaClass.simpleName
+                }
+            }
+        }
         if(item is ItemBeingImported.CustomTheme && DevAutoAcceptThemeImport) {
             if(item.v.config == null) {
                 BugViewerState.pushBug(BugInfo(

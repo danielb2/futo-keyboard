@@ -40,6 +40,7 @@ import org.futo.inputmethod.latin.uix.PersistentActionState
 import org.futo.inputmethod.latin.uix.ResourceHelper
 import org.futo.inputmethod.latin.uix.USE_PERSONAL_DICT
 import org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_TINYASR
 import org.futo.inputmethod.latin.uix.VERBOSE_PROGRESS
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.setSetting
@@ -83,7 +84,12 @@ fun NoModelInstalled(locale: Locale) {
             enabled = true,
             onClickLabel = null,
             onClick = {
-                context.openURI("https://keyboard.futo.tech/voice-input-models", true)
+                val url = if (ResourceHelper.getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
+                    "https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models"
+                } else {
+                    "https://keyboard.futo.tech/voice-input-models"
+                }
+                context.openURI(url, true)
             },
             role = null,
             indication = null,

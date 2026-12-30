@@ -91,3 +91,7 @@ fun tinyASRPackPreferenceKeyFor(locale: Locale) = stringPreferencesKey(
 fun tinyASRPackNamePreferenceKeyFor(locale: Locale) = stringPreferencesKey(
     "tinyasr_pack_name_${locale.toString().replace("#", "H")}"
 )
+
+fun voiceInputEnginePreferenceKeyFor(locale: Locale) = stringPreferencesKey(
+    "voice_input_engine_${locale.toString().replace("#", "H")}"
+)

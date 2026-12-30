@@ -1,6 +1,7 @@
 package org.futo.voiceinput.shared.tinyasr
 
 import android.content.Context
+import android.net.Uri
 import org.futo.voiceinput.shared.R
 import org.futo.voiceinput.shared.ggml.InvalidModelException
 import org.futo.voiceinput.shared.ggml.ModelInference
@@ -9,8 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.GZIPInputStream
@@ -31,7 +30,7 @@ data class TinyASRPackSelection(
     val language: String
 )
 
-private data class TinyASRRemoteFile(
+data class TinyASRRemoteFile(
     val fileName: String,
     val checksum: String
 ) {
@@ -39,12 +38,12 @@ private data class TinyASRRemoteFile(
     val url: String get() = TINYASR_MODELS_URL + fileName
 }
 
-private val TINYASR_VAD = TinyASRRemoteFile(
+val TINYASR_VAD = TinyASRRemoteFile(
     "silero_vad.onnx.gz",
     "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
 )
 
-private val TINYASR_LID = TinyASRRemoteFile(
+val TINYASR_LID = TinyASRRemoteFile(
     "tinylid.bin.gz",
     "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"
 )
@@ -153,38 +152,7 @@ private fun isCached(directory: File, remote: TinyASRRemoteFile): Boolean {
     return output.isFile && marker.isFile && marker.readText().trim() == remote.checksum
 }
 
-private fun download(remote: TinyASRRemoteFile, destination: File): String {
-    val connection = URL(remote.url).openConnection() as HttpURLConnection
-    connection.connectTimeout = 30_000
-    connection.readTimeout = 60_000
-    connection.instanceFollowRedirects = true
-
-    try {
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-            throw IOException("HTTP ${connection.responseCode} while downloading ${remote.fileName}")
-        }
-
-        val digest = MessageDigest.getInstance("SHA-256")
-        destination.outputStream().buffered().use { output ->
-            connection.getInputStream().buffered().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    if (count > 0) {
-                        digest.update(buffer, 0, count)
-                        output.write(buffer, 0, count)
-                    }
-                }
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    } finally {
-        connection.disconnect()
-    }
-}
-
-private fun ensureFile(context: Context, remote: TinyASRRemoteFile): File = synchronized(downloadLock) {
+private fun installFile(context: Context, remote: TinyASRRemoteFile, compressed: File): File = synchronized(downloadLock) {
     val directory = File(context.filesDir, "tinyasr")
     if (!directory.exists() && !directory.mkdirs()) {
         throw IOException("Could not create TinyASR model directory")
@@ -193,11 +161,9 @@ private fun ensureFile(context: Context, remote: TinyASRRemoteFile): File = sync
         return@synchronized File(directory, remote.outputName)
     }
 
-    val compressed = File(directory, remote.fileName + ".download")
     val decompressed = File(directory, remote.outputName + ".download")
     try {
-        val actualChecksum = download(remote, compressed)
-        if (actualChecksum != remote.checksum) {
+        if (checksumFile(compressed) != remote.checksum) {
             throw IOException("Checksum mismatch for ${remote.fileName}")
         }
 
@@ -222,7 +188,53 @@ private fun ensureFile(context: Context, remote: TinyASRRemoteFile): File = sync
     }
 }
 
-private fun TinyASRPack.remote(): TinyASRRemoteFile = TinyASRRemoteFile(remoteFileName, checksum)
+private fun ensureFile(context: Context, remote: TinyASRRemoteFile): File {
+    val directory = File(context.filesDir, "tinyasr")
+    if (isCached(directory, remote)) {
+        return File(directory, remote.outputName)
+    }
+    throw IOException("TinyASR file ${remote.fileName} is not imported. Download it in your browser and import it.")
+}
+
+fun TinyASRPack.remote(): TinyASRRemoteFile = TinyASRRemoteFile(remoteFileName, checksum)
+
+fun tinyASRRemoteFileForName(fileName: String): TinyASRRemoteFile? {
+    val normalizedName = when {
+        fileName.endsWith(".tar.gz", ignoreCase = true) ->
+            fileName.substring(0, fileName.length - ".tar.gz".length) + ".tzf.gz"
+        fileName.endsWith(".tgz", ignoreCase = true) ->
+            fileName.substring(0, fileName.length - ".tgz".length) + ".tzf.gz"
+        else -> fileName
+    }
+    TINYASR_PACKS.firstOrNull { it.remoteFileName.equals(normalizedName, ignoreCase = true) }?.remote()?.let { return it }
+    return when (fileName) {
+        TINYASR_VAD.fileName -> TINYASR_VAD
+        TINYASR_LID.fileName -> TINYASR_LID
+        else -> null
+    }
+}
+
+suspend fun importTinyASRFile(context: Context, uri: Uri, remote: TinyASRRemoteFile) {
+    withContext(Dispatchers.IO) {
+        val directory = File(context.filesDir, "tinyasr")
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw IOException("Could not create TinyASR model directory")
+        }
+        val compressed = File(directory, remote.fileName + ".import")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("Could not open imported file")
+            input.use { source ->
+                compressed.outputStream().buffered().use { output ->
+                    source.copyTo(output)
+                }
+            }
+            installFile(context, remote, compressed)
+        } finally {
+            compressed.delete()
+        }
+    }
+}
 
 private fun ensureFiles(context: Context, pack: TinyASRPack): TinyASRFiles {
     return TinyASRFiles(
@@ -245,19 +257,13 @@ class TinyASRModelLoader(
 ) : ModelLoader {
     override val name: Int = R.string.tinyasr_name
 
-    override fun exists(context: Context): Boolean = true
+    override fun exists(context: Context): Boolean = getRequiredDownloadList(context).isEmpty()
 
     override fun getRequiredDownloadList(context: Context): List<String> {
         val directory = File(context.filesDir, "tinyasr")
         return listOf(selection.pack.remote(), TINYASR_VAD, TINYASR_LID)
             .filter { !isCached(directory, it) }
             .map { "tinyasr/${it.outputName}" }
-    }
-
-    suspend fun download(context: Context) {
-        withContext(Dispatchers.IO) {
-            ensureFiles(context, selection.pack)
-        }
     }
 
     override fun loadModel(context: Context): ModelInference {
