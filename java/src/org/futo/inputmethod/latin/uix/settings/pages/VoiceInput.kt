@@ -18,6 +18,9 @@ import org.futo.inputmethod.latin.uix.SYSTEM_VOICE_INPUT_PACKAGE
 import org.futo.inputmethod.latin.uix.USE_PERSONAL_DICT
 import org.futo.inputmethod.latin.uix.USE_SYSTEM_VOICE_INPUT
 import org.futo.inputmethod.latin.uix.USE_VAD_AUTOSTOP
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_TINYASR
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_WHISPER
 import org.futo.inputmethod.latin.uix.settings.DropDownPickerSettingItem
 import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
 import org.futo.inputmethod.latin.uix.settings.Tip
@@ -115,6 +118,26 @@ val VoiceInputMenu = UserSettingsMenu(
                         currOption?.name ?: externalPkg.value))
             }
         },
+
+        UserSetting(name = R.string.voice_input_settings_recognition_engine) {
+            val engine = useDataStore(VOICE_INPUT_ENGINE)
+            val res = LocalResources.current
+            val options = listOf(VOICE_INPUT_ENGINE_WHISPER, VOICE_INPUT_ENGINE_TINYASR)
+
+            DropDownPickerSettingItem(
+                label = stringResource(R.string.voice_input_settings_recognition_engine),
+                options = options,
+                selection = engine.value,
+                onSet = { engine.setValue(it) },
+                getDisplayName = {
+                    if (it == VOICE_INPUT_ENGINE_TINYASR) {
+                        res.getString(R.string.voice_input_settings_recognition_engine_tinyasr)
+                    } else {
+                        res.getString(R.string.voice_input_settings_recognition_engine_whisper)
+                    }
+                }
+            )
+        }.copy(visibilityCheck = visibilityCheckNotSystemVoiceInput),
 
         //if(!systemVoiceInput.value) {
         userSettingToggleDataStore(

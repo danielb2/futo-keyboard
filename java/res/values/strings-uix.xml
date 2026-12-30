@@ -572,6 +572,9 @@
     <string name="voice_input_settings_builtin_disabled_notice">Built-in voice input is disabled!</string>
 
     <string name="voice_input_settings_builtin_disabled_notice2">Using external engine: %s</string>
+    <string name="voice_input_settings_recognition_engine">Recognition engine</string>
+    <string name="voice_input_settings_recognition_engine_whisper">Whisper</string>
+    <string name="voice_input_settings_recognition_engine_tinyasr">TinyASR (downloadable packs)</string>
     <string name="voice_input_settings_backend_system">External engine</string>
     <string name="voice_input_settings_backend_system_internal">None (built-in)</string>
     <string name="voice_input_settings_backend_system_external_warning">Note: the %s app will record your speech and may send it to online servers, it is not covered by our privacy policy.</string>

@@ -44,6 +44,7 @@ data class RecognizerViewSettings(
 private val VerboseAnnotations = hashMapOf(
     InferenceState.ExtractingMel to R.string.extracting_features,
     InferenceState.LoadingModel to R.string.loading_model,
+    InferenceState.DownloadingModel to R.string.downloading_model,
     InferenceState.Encoding to R.string.processing,
     InferenceState.DecodingLanguage to R.string.decoding,
     InferenceState.SwitchingModel to R.string.switching_model,
@@ -53,6 +54,7 @@ private val VerboseAnnotations = hashMapOf(
 private val DefaultAnnotations = hashMapOf(
     InferenceState.ExtractingMel to R.string.processing,
     InferenceState.LoadingModel to R.string.processing,
+    InferenceState.DownloadingModel to R.string.downloading_model,
     InferenceState.Encoding to R.string.processing,
     InferenceState.DecodingLanguage to R.string.processing,
     InferenceState.SwitchingModel to R.string.switching_model,
@@ -89,6 +91,7 @@ class RecognizerView(
     }
 
     private val loadingCircleText = mutableStateOf("")
+    private val modelErrorText = mutableStateOf("")
     private val partialDecodingText = mutableStateOf("")
     private val currentViewState = mutableStateOf(CurrentView.LoadingCircle)
 
@@ -142,7 +145,11 @@ class RecognizerView(
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() })) {
                     Text(
-                        stringResource(R.string.model_load_error),
+                        if (modelErrorText.value.isEmpty()) {
+                            stringResource(R.string.model_load_error)
+                        } else {
+                            modelErrorText.value
+                        },
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(8.dp), textAlign = TextAlign.Center)
@@ -172,7 +179,8 @@ class RecognizerView(
             // TODO
         }
 
-        override fun modelLoadingFailed() {
+        override fun modelLoadingFailed(error: String?) {
+            modelErrorText.value = error ?: context.getString(R.string.model_load_error)
             listener.cancelled()
             currentViewState.value = CurrentView.ModelError
         }

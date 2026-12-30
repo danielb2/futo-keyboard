@@ -76,6 +76,9 @@ import org.futo.inputmethod.updates.openURI
 import org.futo.voiceinput.shared.BUILTIN_ENGLISH_MODEL
 import org.futo.voiceinput.shared.types.ModelFileFile
 import org.futo.voiceinput.shared.types.ModelLoader
+import org.futo.voiceinput.shared.tinyasr.TinyASRModelLoader
+import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLocale
+import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLanguage
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
@@ -569,10 +572,28 @@ object ResourceHelper {
     }
 
     fun tryFindingVoiceInputModelForLocale(context: Context, locale: Locale): ModelLoader? {
+        if (context.getSetting(VOICE_INPUT_ENGINE) == VOICE_INPUT_ENGINE_TINYASR) {
+            val selectedLanguage = context.getSetting(tinyASRPackPreferenceKeyFor(locale), "")
+            if (selectedLanguage.isNotEmpty()) {
+                tinyASRSelectionForLanguage(selectedLanguage)?.let {
+                    return TinyASRModelLoader(it)
+                }
+            }
+            return tinyASRSelectionForLocale(locale)?.let { TinyASRModelLoader(it) }
+        }
+
         val file = runBlocking { findFileForKind(context, locale, FileKind.VoiceInput) }
             ?: return BuiltInVoiceInputFallbacks[locale.language]
 
         return ModelFileFile(R.string.settings_external_model_name, file)
+    }
+
+    fun tinyASRModelNameForLocale(context: Context, locale: Locale): String? {
+        val storedName = runBlocking {
+            context.getSetting(tinyASRPackNamePreferenceKeyFor(locale), "")
+        }
+        if (storedName.isNotEmpty()) return storedName
+        return tinyASRSelectionForLocale(locale)?.pack?.fileName
     }
 
     fun tryOpeningCustomMainDictionaryForLocale(context: Context, locale: Locale): ReadOnlyBinaryDictionary? {
@@ -598,6 +619,12 @@ object ResourceHelper {
 
         runBlocking { context.setSetting(kind.preferenceKeyFor(locale.toString()), "") }
         runBlocking { context.setSetting(kind.namePreferenceKeyFor(locale.toString()), "") }
+        if (kind == FileKind.VoiceInput) {
+            runBlocking {
+                context.setSetting(tinyASRPackPreferenceKeyFor(locale), "")
+                context.setSetting(tinyASRPackNamePreferenceKeyFor(locale), "")
+            }
+        }
 
         GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
     }

@@ -1,19 +1,20 @@
 package org.futo.voiceinput.shared.whisper
 
 import android.content.Context
-import org.futo.voiceinput.shared.ggml.WhisperGGML
+import org.futo.voiceinput.shared.ggml.ModelInference
 import org.futo.voiceinput.shared.types.ModelLoader
 
 
 class ModelManager(
     val context: Context
 ) {
-    private val loadedModels: HashMap<Any, WhisperGGML> = hashMapOf()
+    private val loadedModels: HashMap<Any, ModelInference> = hashMapOf()
 
-    fun obtainModel(model: ModelLoader): WhisperGGML {
+    @Synchronized
+    fun obtainModel(model: ModelLoader): ModelInference {
         val key = model.key(context)
         if (!loadedModels.contains(key)) {
-            loadedModels[key] = model.loadGGML(context)
+            loadedModels[key] = model.loadModel(context)
         }
 
         return loadedModels[key]!!

@@ -293,6 +293,11 @@ class AudioRecognizer(
     }
 
     private suspend fun preloadModels() {
+        val models = listOf(settings.modelRunConfiguration.primaryModel) +
+                settings.modelRunConfiguration.languageSpecificModels.values
+        if (models.any { it.getRequiredDownloadList(context).isNotEmpty() }) {
+            runnerCallback.updateStatus(InferenceState.DownloadingModel)
+        }
         modelRunner.preload(settings.modelRunConfiguration)
     }
 
@@ -515,10 +520,11 @@ class AudioRecognizer(
             withContext(Dispatchers.Default) {
                 try {
                     preloadModels()
-                } catch(_: InvalidModelException) {
+                } catch(e: InvalidModelException) {
+                    Log.e("AudioRecognizer", "Could not load voice input model", e)
                     withContext(Dispatchers.Main) {
                         reset()
-                        listener.modelLoadingFailed()
+                        listener.modelLoadingFailed(e.message)
                     }
                 }
             }
@@ -558,7 +564,14 @@ class AudioRecognizer(
                 settings.decodingConfiguration,
                 runnerCallback
             ).trim()
-        }catch(e: InferenceCancelledException) {
+        } catch(e: InvalidModelException) {
+            Log.e("AudioRecognizer", "Could not run voice input model", e)
+            withContext(Dispatchers.Main) {
+                reset()
+                listener.modelLoadingFailed(e.message)
+            }
+            return
+        } catch(e: InferenceCancelledException) {
             yield()
             return
         }

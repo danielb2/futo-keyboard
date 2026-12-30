@@ -83,8 +83,12 @@ if(NOT EXT_BUILD)
 
     target_include_directories(jni_latinime PRIVATE ${LATIN_IME_JNI_INCLUDE})
 
+    include(${CMAKE_CURRENT_SOURCE_DIR}/tinyasr.cmake)
+
     target_link_libraries(jni_latinime
             jni_latinime_common_static
+            tinyasr_rust_lib
             log
             dl)
+    add_dependencies(jni_latinime tinyasr_rust)
 endif()

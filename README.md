@@ -46,6 +46,11 @@ You can then open the project in Android Studio and build it that way, or use gr
 ./gradlew assembleStableRelease
 ```
 
+TinyASR support also requires Rust/Cargo and the Android targets. Install them with:
+```
+rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+```
+
 ## APK signing
 
 For official FUTO Keyboard versions, you can verify the APK's signing key fingerprint for integrity.

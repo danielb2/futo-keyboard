@@ -1,7 +1,7 @@
 package org.futo.voiceinput.shared.types
 
 enum class InferenceState {
-    ExtractingMel, LoadingModel, Encoding, DecodingLanguage, SwitchingModel, DecodingStarted
+    ExtractingMel, LoadingModel, DownloadingModel, Encoding, DecodingLanguage, SwitchingModel, DecodingStarted
 }
 
 interface ModelInferenceCallback {

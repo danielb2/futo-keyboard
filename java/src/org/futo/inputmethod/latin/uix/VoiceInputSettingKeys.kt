@@ -2,7 +2,9 @@ package org.futo.inputmethod.latin.uix
 
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import java.util.Locale
 
 val ENABLE_SOUND = SettingsKey(
     key = booleanPreferencesKey("enable_sounds"),
@@ -72,4 +74,20 @@ val USE_PERSONAL_DICT = SettingsKey(
 val ANIMATE_BUBBLE = SettingsKey(
     key = booleanPreferencesKey("animate_bubble"),
     default = true
+)
+
+const val VOICE_INPUT_ENGINE_WHISPER = "whisper"
+const val VOICE_INPUT_ENGINE_TINYASR = "tinyasr"
+
+val VOICE_INPUT_ENGINE = SettingsKey(
+    key = stringPreferencesKey("voice_input_engine"),
+    default = VOICE_INPUT_ENGINE_WHISPER
+)
+
+fun tinyASRPackPreferenceKeyFor(locale: Locale) = stringPreferencesKey(
+    "tinyasr_pack_${locale.toString().replace("#", "H")}"
+)
+
+fun tinyASRPackNamePreferenceKeyFor(locale: Locale) = stringPreferencesKey(
+    "tinyasr_pack_name_${locale.toString().replace("#", "H")}"
 )

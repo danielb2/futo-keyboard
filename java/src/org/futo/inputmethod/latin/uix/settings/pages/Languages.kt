@@ -54,6 +54,8 @@ import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.Subtypes
 import org.futo.inputmethod.latin.SubtypesSetting
 import org.futo.inputmethod.latin.uix.FileKind
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_TINYASR
 import org.futo.inputmethod.latin.uix.ResourceHelper
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.icon
@@ -576,36 +578,44 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
     }
 
     val multilingualBucket = useDataStore(MultilingualBucketSetting)
+    val voiceInputEngine = useDataStoreValue(VOICE_INPUT_ENGINE)
 
     val inputMethodKeys = remember(inputMethodList) { inputMethodList.keys.toList().sorted() }
 
     if (deleteDialogInfo.value != null) {
         val info = deleteDialogInfo.value!!
-        ConfirmResourceActionDialog(
-            onDismissRequest = { deleteDialogInfo.value = null },
-            onExplore = {
-                context.openURI(info.kind.getAddonUrlForLocale(info.locale), true)
-                deleteDialogInfo.value = null
-            },
-            onDelete = {
-                ResourceHelper.deleteResourceForLanguage(context, info.kind, info.locale)
-                deleteDialogInfo.value = null
-            },
-            onImport = {
-                openModelImporter(context)
-                deleteDialogInfo.value = null
-            },
+        if (info.kind == FileKind.VoiceInput && voiceInputEngine == VOICE_INPUT_ENGINE_TINYASR) {
+            TinyASRDownloadDialog(
+                locale = info.locale,
+                onDismissRequest = { deleteDialogInfo.value = null }
+            )
+        } else {
+            ConfirmResourceActionDialog(
+                onDismissRequest = { deleteDialogInfo.value = null },
+                onExplore = {
+                    context.openURI(info.kind.getAddonUrlForLocale(info.locale), true)
+                    deleteDialogInfo.value = null
+                },
+                onDelete = {
+                    ResourceHelper.deleteResourceForLanguage(context, info.kind, info.locale)
+                    deleteDialogInfo.value = null
+                },
+                onImport = {
+                    openModelImporter(context)
+                    deleteDialogInfo.value = null
+                },
 
-            resourceKind = info.kind,
-            locale = info.locale,
-            isCurrentlySet = runBlocking {
-                ResourceHelper.findFileForKind(
-                    context,
-                    info.locale,
-                    info.kind
-                )?.exists() == true
-            }
-        )
+                resourceKind = info.kind,
+                locale = info.locale,
+                isCurrentlySet = runBlocking {
+                    ResourceHelper.findFileForKind(
+                        context,
+                        info.locale,
+                        info.kind
+                    )?.exists() == true
+                }
+            )
+        }
     } else if (languageDeleteInfo.value != null) {
         val info = languageDeleteInfo.value!!
         ConfirmDeleteLanguageDialog(
@@ -654,10 +664,14 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
 
             val name = Subtypes.getName(subtypes.first())
 
-            val voiceInputModelName = ResourceHelper.tryFindingVoiceInputModelForLocale(
-                context,
-                locale
-            )?.name?.let { stringResource(it) }
+            val voiceInputModelName = if (voiceInputEngine == VOICE_INPUT_ENGINE_TINYASR) {
+                ResourceHelper.tinyASRModelNameForLocale(context, locale)
+            } else {
+                ResourceHelper.tryFindingVoiceInputModelForLocale(
+                    context,
+                    locale
+                )?.name?.let { stringResource(it) }
+            }
             val dictionaryName = runBlocking {
                 ResourceHelper.findKeyForLocaleAndKind(
                     context,
