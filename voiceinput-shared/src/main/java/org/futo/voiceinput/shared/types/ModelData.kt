@@ -126,6 +126,6 @@ public class ModelFileFile(
     }
 
     override fun key(context: Context): Any {
-        return "File${file.absolutePath}"
+        return "File${file.absolutePath}:${file.lastModified()}:${file.length()}"
     }
 }

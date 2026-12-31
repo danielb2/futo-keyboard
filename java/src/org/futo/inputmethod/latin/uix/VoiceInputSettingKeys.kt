@@ -86,14 +86,20 @@ val VOICE_INPUT_ENGINE = SettingsKey(
     default = VOICE_INPUT_ENGINE_WHISPER
 )
 
-fun tinyASRPackPreferenceKeyFor(locale: Locale) = stringPreferencesKey(
-    "tinyasr_pack_${locale.toString().replace("#", "H")}"
+fun tinyASRPackPreferenceKeyFor(locale: String) = stringPreferencesKey(
+    "tinyasr_pack_${locale.replace("#", "H")}"
 )
 
-fun tinyASRPackNamePreferenceKeyFor(locale: Locale) = stringPreferencesKey(
-    "tinyasr_pack_name_${locale.toString().replace("#", "H")}"
+fun tinyASRPackPreferenceKeyFor(locale: Locale) = tinyASRPackPreferenceKeyFor(locale.toString())
+
+fun tinyASRPackNamePreferenceKeyFor(locale: String) = stringPreferencesKey(
+    "tinyasr_pack_name_${locale.replace("#", "H")}"
 )
 
-fun voiceInputEnginePreferenceKeyFor(locale: Locale) = stringPreferencesKey(
-    "voice_input_engine_${locale.toString().replace("#", "H")}"
+fun tinyASRPackNamePreferenceKeyFor(locale: Locale) = tinyASRPackNamePreferenceKeyFor(locale.toString())
+
+fun voiceInputEnginePreferenceKeyFor(locale: String) = stringPreferencesKey(
+    "voice_input_engine_${locale.replace("#", "H")}"
 )
+
+fun voiceInputEnginePreferenceKeyFor(locale: Locale) = voiceInputEnginePreferenceKeyFor(locale.toString())

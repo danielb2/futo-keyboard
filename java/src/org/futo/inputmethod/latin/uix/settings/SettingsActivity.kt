@@ -50,9 +50,11 @@ import org.futo.inputmethod.latin.uix.theme.UixThemeAuto
 import org.futo.inputmethod.latin.uix.theme.getThemeOption
 import org.futo.inputmethod.latin.uix.theme.orDefault
 import org.futo.inputmethod.latin.xlm.ModelPaths
+import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
 import org.futo.inputmethod.updates.checkForUpdateAndSaveToPreferences
 import org.futo.inputmethod.v2keyboard.LayoutManager
 import java.io.File
+import java.util.Locale
 import kotlin.math.sqrt
 
 private fun Context.isInputMethodEnabled(): Boolean {
@@ -100,6 +102,9 @@ class SettingsActivity : ComponentActivity(), DynamicThemeProviderOwner {
     fun updateFileBeingSaved(to: File) {
         fileBeingSaved = to
     }
+
+    var pendingTinyASRImportLocale: Locale? = null
+    var pendingTinyASRImportPack: TinyASRPackSelection? = null
 
     companion object {
         private var pollJob: Job? = null
@@ -290,13 +295,38 @@ class SettingsActivity : ComponentActivity(), DynamicThemeProviderOwner {
         super.onActivityResult(requestCode, resultCode, data)
 
         if(resultCode != Activity.RESULT_OK){
+            if(requestCode == IMPORT_RESOURCE_FILE_REQUEST) {
+                pendingTinyASRImportLocale = null
+                pendingTinyASRImportPack = null
+            }
             if(requestCode == EXPORT_SETTINGS_REQUEST) {
                 exportInProgress.value = 0
             }
             return
         }
 
-        if(requestCode == IMPORT_RESOURCE_FILE_REQUEST || requestCode == IMPORT_SETTINGS_REQUEST) {
+        if(requestCode == IMPORT_RESOURCE_FILE_REQUEST) {
+            val importLocale = pendingTinyASRImportLocale
+            val importPack = pendingTinyASRImportPack
+            pendingTinyASRImportLocale = null
+            pendingTinyASRImportPack = null
+            data?.data?.also { uri ->
+                val intent = Intent()
+                intent.setClass(this, ImportResourceActivity::class.java)
+                intent.setFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+                intent.setData(uri)
+                importLocale?.let {
+                    intent.putExtra(ImportResourceActivity.EXTRA_IMPORT_LOCALE, it.toLanguageTag())
+                }
+                importPack?.let { selection ->
+                    intent.putExtra(ImportResourceActivity.EXTRA_IMPORT_TINYASR_PACK, selection.pack.fileName)
+                    intent.putExtra(ImportResourceActivity.EXTRA_IMPORT_TINYASR_LANGUAGE, selection.language)
+                }
+                startActivity(intent)
+            }
+        } else if(requestCode == IMPORT_SETTINGS_REQUEST) {
             data?.data?.also { uri ->
                 val intent = Intent()
                 intent.setClass(this, ImportResourceActivity::class.java)

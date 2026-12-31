@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.Checkbox
@@ -495,6 +496,11 @@ fun ConfirmResourceActionDialog(
                                 VOICE_INPUT_ENGINE_NONE -> "Not selected"
                                 else -> "Not selected"
                             }}")
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                         }
                         DropdownMenu(
                             expanded = expandedEngine.value,
@@ -506,7 +512,6 @@ fun ConfirmResourceActionDialog(
                                     onClick = {
                                         selectedEngine.value = engineOption
                                         expandedEngine.value = false
-                                        onEngineSelected(engineOption)
                                     }
                                 )
                             }
@@ -517,6 +522,11 @@ fun ConfirmResourceActionDialog(
                     Box {
                         TextButton(onClick = { expanded.value = true }) {
                             Text("Language: ${selectedTinyASROption.value?.displayName ?: "Choose language"}")
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                         }
                         DropdownMenu(
                             expanded = expanded.value,
@@ -573,6 +583,7 @@ fun ConfirmResourceActionDialog(
                     if (selectedEngine.value == VOICE_INPUT_ENGINE_TINYASR && tinyASROptions.isNotEmpty() && option != null) {
                         onExploreTinyASR(option)
                     } else {
+                        onEngineSelected(selectedEngine.value)
                         onExplore()
                     }
                     onDismissRequest()
@@ -756,13 +767,7 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
                 deleteDialogInfo.value = null
             },
             onImportTinyASR = { option ->
-                runBlocking {
-                    context.setSetting(tinyASRPackPreferenceKeyFor(info.locale), option.selection.language)
-                    context.setSetting(tinyASRPackNamePreferenceKeyFor(info.locale), option.displayName)
-                    context.setSetting(voiceInputEnginePreferenceKeyFor(info.locale), VOICE_INPUT_ENGINE_TINYASR)
-                }
-                resourceRefresh.intValue += 1
-                openModelImporter(context)
+                openModelImporter(context, info.locale, option.selection)
                 deleteDialogInfo.value = null
             },
             initialTinyASRSelection = ResourceHelper.findTinyASRSelection(context, info.locale),
@@ -812,19 +817,18 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
             onDelete = {
                 languageDeleteInfo.value = null
 
-                val key = inputMethodKeys.find { localeString ->
+                val keysToRemove = inputMethodKeys.filter { localeString ->
                     Subtypes.getLocale(localeString) == info
                 }
+                val subtypesToRemove = keysToRemove.flatMap { localeString ->
+                    inputMethodList[localeString].orEmpty()
+                }
+                Subtypes.removeLanguages(context, subtypesToRemove)
 
-                if (key != null) {
-                    val subtypes = inputMethodList[key]!!
-                    subtypes.forEach { Subtypes.removeLanguage(context, it) }
-
-                    if(multilingualBucket.value.contains(key)) {
-                        multilingualBucket.value.toMutableSet().apply {
-                            remove(key)
-                            multilingualBucket.setValue(this)
-                        }
+                if (keysToRemove.any { multilingualBucket.value.contains(it) }) {
+                    multilingualBucket.value.toMutableSet().apply {
+                        removeAll(keysToRemove)
+                        multilingualBucket.setValue(this)
                     }
                 }
             },

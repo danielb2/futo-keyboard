@@ -192,16 +192,20 @@ class AudioRecognizer(
         }
     }
 
+    private fun isModelMissing(model: ModelLoader): Boolean {
+        return !model.exists(context) || model.getRequiredDownloadList(context).isNotEmpty()
+    }
+
     @Throws(ModelDoesNotExistException::class)
     private fun verifyModelsExist() {
         val modelsThatDoNotExist = mutableListOf<ModelLoader>()
 
-        if (!settings.modelRunConfiguration.primaryModel.exists(context)) {
+        if (isModelMissing(settings.modelRunConfiguration.primaryModel)) {
             modelsThatDoNotExist.add(settings.modelRunConfiguration.primaryModel)
         }
 
         for (model in settings.modelRunConfiguration.languageSpecificModels.values) {
-            if (!model.exists(context)) {
+            if (isModelMissing(model)) {
                 modelsThatDoNotExist.add(model)
             }
         }

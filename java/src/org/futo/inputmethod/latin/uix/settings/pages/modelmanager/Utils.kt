@@ -32,9 +32,11 @@ import org.futo.inputmethod.latin.uix.settings.EXPORT_GGUF_MODEL_REQUEST
 import org.futo.inputmethod.latin.uix.settings.IMPORT_RESOURCE_FILE_REQUEST
 import org.futo.inputmethod.latin.xlm.ModelInfo
 import org.futo.inputmethod.latin.xlm.ModelInfoLoader
+import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
 import java.io.File
 import java.text.CharacterIterator
 import java.text.StringCharacterIterator
+import java.util.Locale
 
 
 fun humanReadableByteCountSI(bytes: Long): String {
@@ -136,7 +138,11 @@ fun ModelPicker(
 }
 
 
-fun openModelImporter(context: Context) {
+fun openModelImporter(
+    context: Context,
+    tinyASRLocale: Locale? = null,
+    tinyASRSelection: TinyASRPackSelection? = null
+) {
     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "application/octet-stream"
@@ -150,5 +156,9 @@ fun openModelImporter(context: Context) {
         )
     }
 
+    findSettingsActivity(context)?.let { activity ->
+        activity.pendingTinyASRImportLocale = tinyASRLocale
+        activity.pendingTinyASRImportPack = tinyASRSelection
+    }
     findActivity(context)!!.startActivityForResult(intent, IMPORT_RESOURCE_FILE_REQUEST)
 }

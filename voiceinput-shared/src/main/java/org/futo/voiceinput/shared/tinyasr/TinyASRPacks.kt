@@ -157,16 +157,15 @@ private fun installFile(context: Context, remote: TinyASRRemoteFile, compressed:
     if (!directory.exists() && !directory.mkdirs()) {
         throw IOException("Could not create TinyASR model directory")
     }
+    if (checksumFile(compressed) != remote.checksum) {
+        throw IOException("Checksum mismatch for ${remote.fileName}")
+    }
     if (isCached(directory, remote)) {
         return@synchronized File(directory, remote.outputName)
     }
 
     val decompressed = File(directory, remote.outputName + ".download")
     try {
-        if (checksumFile(compressed) != remote.checksum) {
-            throw IOException("Checksum mismatch for ${remote.fileName}")
-        }
-
         GZIPInputStream(compressed.inputStream().buffered()).use { input ->
             decompressed.outputStream().buffered().use { output ->
                 input.copyTo(output)
@@ -216,22 +215,24 @@ fun tinyASRRemoteFileForName(fileName: String): TinyASRRemoteFile? {
 
 suspend fun importTinyASRFile(context: Context, uri: Uri, remote: TinyASRRemoteFile) {
     withContext(Dispatchers.IO) {
-        val directory = File(context.filesDir, "tinyasr")
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw IOException("Could not create TinyASR model directory")
-        }
-        val compressed = File(directory, remote.fileName + ".import")
-        try {
-            val input = context.contentResolver.openInputStream(uri)
-                ?: throw IOException("Could not open imported file")
-            input.use { source ->
-                compressed.outputStream().buffered().use { output ->
-                    source.copyTo(output)
-                }
+        synchronized(downloadLock) {
+            val directory = File(context.filesDir, "tinyasr")
+            if (!directory.exists() && !directory.mkdirs()) {
+                throw IOException("Could not create TinyASR model directory")
             }
-            installFile(context, remote, compressed)
-        } finally {
-            compressed.delete()
+            val compressed = File(directory, remote.fileName + ".import")
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Could not open imported file")
+                input.use { source ->
+                    compressed.outputStream().buffered().use { output ->
+                        source.copyTo(output)
+                    }
+                }
+                installFile(context, remote, compressed)
+            } finally {
+                compressed.delete()
+            }
         }
     }
 }
@@ -282,5 +283,8 @@ class TinyASRModelLoader(
         }
     }
 
-    override fun key(context: Context): Any = "TinyASR${selection.pack.fileName}${selection.pack.checksum}"
+    override fun key(context: Context): Any {
+        val packFile = File(context.filesDir, "tinyasr/${selection.pack.remote().outputName}")
+        return "TinyASR${selection.pack.fileName}${selection.pack.checksum}:${selection.language}:${packFile.lastModified()}:${packFile.length()}"
+    }
 }

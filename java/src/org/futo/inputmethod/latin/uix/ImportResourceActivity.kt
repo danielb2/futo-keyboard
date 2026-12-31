@@ -1,6 +1,7 @@
 package org.futo.inputmethod.latin.uix
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Resources
 import android.net.Uri
 import android.os.Bundle
@@ -40,7 +41,9 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -72,11 +75,17 @@ import org.futo.inputmethod.latin.uix.theme.orDefault
 import org.futo.inputmethod.latin.utils.Dictionaries
 import org.futo.inputmethod.latin.utils.SubtypeLocaleUtils
 import org.futo.inputmethod.latin.utils.ZipFileHelper
+import org.futo.inputmethod.latin.xlm.BASE_MODEL_NAME
+import org.futo.inputmethod.latin.xlm.DEPRECATED_MODEL_NAME
+import org.futo.inputmethod.latin.xlm.MODEL_OPTION_KEY
 import org.futo.inputmethod.latin.xlm.ModelPaths
 import org.futo.inputmethod.updates.openURI
 import org.futo.voiceinput.shared.BUILTIN_ENGLISH_MODEL
 import org.futo.voiceinput.shared.types.ModelFileFile
 import org.futo.voiceinput.shared.types.ModelLoader
+import org.futo.voiceinput.shared.types.unreferencedModels
+import org.futo.voiceinput.shared.tinyasr.TINYASR_PACKS
+import org.futo.voiceinput.shared.tinyasr.TinyASRPack
 import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
 import org.futo.voiceinput.shared.tinyasr.TinyASRRemoteFile
 import org.futo.voiceinput.shared.tinyasr.importTinyASRFile
@@ -89,6 +98,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.security.MessageDigest
@@ -174,13 +184,21 @@ fun SettingsImportScreen(
 }
 
 @Composable
-fun ImportScreen(fileKind: FileKindAndInfo, onApply: (FileKindAndInfo, InputMethodSubtype) -> Unit, onCancel: () -> Unit) {
+fun ImportScreen(
+    fileKind: FileKindAndInfo,
+    onApply: (FileKindAndInfo, InputMethodSubtype) -> Unit,
+    onCancel: () -> Unit,
+    error: String = ""
+) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val importing = remember { mutableStateOf(false) }
     val importingLanguage = remember { mutableStateOf("") }
     ScrollableList {
         ScreenTitleWithIcon(title = stringResource(R.string.resource_importer_import_title, fileKind.kind.kindTitle(resources)), painter = painterResource(id = fileKind.kind.icon()))
+        if (error.isNotEmpty()) {
+            Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp, 8.dp))
+        }
 
         if(fileKind.kind == FileKind.Invalid) {
             if(fileKind.invalidKindHint == InvalidFileHint.ImportedWordListInsteadOfDict) {
@@ -203,7 +221,7 @@ fun ImportScreen(fileKind: FileKindAndInfo, onApply: (FileKindAndInfo, InputMeth
                 Spacer(modifier = Modifier.height(32.dp))
             }
 
-            if(importing.value) {
+            if(importing.value && error.isEmpty()) {
                 Box(modifier = Modifier
                     .fillMaxWidth()
                     .padding(32.dp)) {
@@ -548,19 +566,227 @@ object ResourceHelper {
         "en" to BUILTIN_ENGLISH_MODEL
     )
 
-    fun findKeyForLocaleAndKind(context: Context, locale: Locale, kind: FileKind): String? {
-        val keysToTry = listOf(
-            locale.toString(),
-            locale.language,
-            "${locale.language}_${locale.country.ifEmpty { locale.language }}",
-            "${locale.language.lowercase()}_${locale.country.ifEmpty { locale.language }.uppercase()}",
+    private fun localePreferenceKeys(
+        locale: Locale,
+        additionalLocaleStrings: Set<String> = emptySet()
+    ): List<String> {
+        val country = locale.country
+        val language = locale.language
+        return buildList {
+            add(locale.toString())
+            add(locale.toLanguageTag().replace('-', '_'))
+            add(language)
+            add("${language}_${country.ifEmpty { language }}")
+            add("${language.lowercase()}_${country.ifEmpty { language }.uppercase()}")
+            addAll(additionalLocaleStrings)
+        }.filter { it.isNotBlank() }.distinct()
+    }
+
+    private fun activeLocaleStrings(subtypeStrings: Set<String>): Map<Locale, Set<String>> {
+        val result = mutableMapOf<Locale, MutableSet<String>>()
+        subtypeStrings.forEach { serializedSubtype ->
+            val localeString = serializedSubtype.substringBefore(':')
+            val locale = Subtypes.getLocale(localeString)
+            result.getOrPut(locale) { mutableSetOf() }.add(localeString)
+        }
+        return result
+    }
+
+    private fun activeLocaleStringsForLocale(context: Context, locale: Locale): Set<String> {
+        return context.getSettingBlocking(SubtypesSetting)
+            .map { it.substringBefore(':') }
+            .filter { Subtypes.getLocale(it) == locale }
+            .toSet()
+    }
+
+    private fun preferenceKeysForLocale(
+        context: Context,
+        locale: Locale,
+        additionalLocaleStrings: Set<String> = emptySet()
+    ): List<String> {
+        return localePreferenceKeys(
+            locale, additionalLocaleStrings + activeLocaleStringsForLocale(context, locale)
         )
+    }
 
-        val key: String = keysToTry.firstNotNullOfOrNull { key ->
+    private fun activeLocales(context: Context): List<Locale> {
+        return activeLocaleStrings(context.getSettingBlocking(SubtypesSetting)).keys.toList()
+    }
+
+    private fun resourceEntriesForLocale(
+        context: Context,
+        locale: Locale,
+        kind: FileKind,
+        additionalLocaleStrings: Set<String> = emptySet()
+    ): List<Pair<String, String>> {
+        return preferenceKeysForLocale(context, locale, additionalLocaleStrings).mapNotNull { key ->
+            val value = context.getSetting(kind.preferenceKeyFor(key), "")
+            if (value.isBlank()) null else key to value
+        }
+    }
+
+    private fun resolveResourceEntry(
+        context: Context,
+        locale: Locale,
+        kind: FileKind,
+        additionalLocaleStrings: Set<String> = emptySet()
+    ): Pair<String, String>? {
+        return preferenceKeysForLocale(context, locale, additionalLocaleStrings).firstNotNullOfOrNull { key ->
+            val value = context.getSetting(kind.preferenceKeyFor(key), "")
+            if (value.isBlank()) null else key to value
+        }
+    }
+
+    private fun remainingPreferenceKeys(
+        remainingSubtypeStrings: Set<String>
+    ): Set<String> {
+        return activeLocaleStrings(remainingSubtypeStrings).flatMap { (locale, localeStrings) ->
+            localePreferenceKeys(locale, localeStrings)
+        }.toSet()
+    }
+
+    private fun clearResourcePreferences(
+        context: Context,
+        locale: Locale,
+        kind: FileKind,
+        additionalLocaleStrings: Set<String> = emptySet(),
+        remainingSubtypeStrings: Set<String>? = null
+    ) {
+        val remainingKeys = remainingSubtypeStrings?.let(::remainingPreferenceKeys).orEmpty()
+        preferenceKeysForLocale(context, locale, additionalLocaleStrings)
+            .filter { it !in remainingKeys }
+            .forEach { key ->
+                context.setSettingBlocking(kind.preferenceKeyFor(key), "")
+                context.setSettingBlocking(kind.namePreferenceKeyFor(key), "")
+            }
+    }
+
+    private fun clearVoiceInputPreferences(
+        context: Context,
+        locale: Locale,
+        additionalLocaleStrings: Set<String> = emptySet(),
+        remainingSubtypeStrings: Set<String>? = null
+    ) {
+        val remainingKeys = remainingSubtypeStrings?.let(::remainingPreferenceKeys).orEmpty()
+        preferenceKeysForLocale(context, locale, additionalLocaleStrings)
+            .filter { it !in remainingKeys }
+            .forEach { key ->
+                context.setSettingBlocking(voiceInputEnginePreferenceKeyFor(key), VOICE_INPUT_ENGINE_NONE)
+                context.setSettingBlocking(tinyASRPackPreferenceKeyFor(key), "")
+                context.setSettingBlocking(tinyASRPackNamePreferenceKeyFor(key), "")
+            }
+    }
+
+    private fun deleteTinyASRPackFiles(context: Context, selection: TinyASRPackSelection) {
+        val directory = File(context.filesDir, "tinyasr")
+        val remote = selection.pack.remote()
+        listOf(
+            File(directory, remote.outputName),
+            File(directory, remote.outputName + ".sha256"),
+            File(directory, remote.fileName + ".download"),
+            File(directory, remote.fileName + ".import"),
+            File(directory, remote.outputName + ".download")
+        ).forEach { it.delete() }
+    }
+
+    private fun deleteImportedFilesForRemovedLanguage(
+        context: Context,
+        locale: Locale,
+        kind: FileKind,
+        additionalLocaleStrings: Set<String>,
+        remainingSubtypeStrings: Set<String>
+    ) {
+        val otherValues = activeLocaleStrings(remainingSubtypeStrings).mapNotNull { (otherLocale, localeStrings) ->
+            resolveResourceEntry(context, otherLocale, kind, localeStrings)?.second
+        }.toSet()
+
+        val removedValues = resourceEntriesForLocale(context, locale, kind, additionalLocaleStrings)
+            .map { it.second }
+        unreferencedModels(removedValues, otherValues).forEach { value ->
+            File(context.getExternalFilesDir(null), value).delete()
+        }
+        clearResourcePreferences(
+            context, locale, kind, additionalLocaleStrings, remainingSubtypeStrings
+        )
+    }
+
+    private fun deleteTinyASRPackForRemovedLanguage(
+        context: Context,
+        locale: Locale,
+        additionalLocaleStrings: Set<String>,
+        remainingSubtypeStrings: Set<String>
+    ) {
+        val selection = findTinyASRSelection(context, locale, additionalLocaleStrings) ?: return
+        val remainingPacks = activeLocaleStrings(remainingSubtypeStrings).mapNotNull { (otherLocale, localeStrings) ->
+            if (getVoiceInputEngine(context, otherLocale, localeStrings) == VOICE_INPUT_ENGINE_TINYASR) {
+                findTinyASRSelection(context, otherLocale, localeStrings)?.pack?.fileName
+            } else {
+                null
+            }
+        }.toSet()
+        if (unreferencedModels(setOf(selection.pack.fileName), remainingPacks).isNotEmpty()) {
+            deleteTinyASRPackFiles(context, selection)
+        }
+    }
+
+    private fun deleteTransformerForRemovedLanguage(
+        context: Context,
+        locale: Locale,
+        remainingSubtypeStrings: Set<String>
+    ) {
+        val activeLocales = activeLocaleStrings(remainingSubtypeStrings).keys
+        if (activeLocales.any { it.language == locale.language }) return
+
+        val options = context.getSetting(MODEL_OPTION_KEY)
+        val prefix = "${locale.language}:"
+        val removedOptions = options.filter { it.startsWith(prefix) }
+        if (removedOptions.isEmpty()) return
+
+        val remainingOptions = options.filterNot { it.startsWith(prefix) }.toMutableSet()
+        if (locale.language == "en" && remainingOptions.none { it.startsWith("en:") }) {
+            remainingOptions.add("en:$BASE_MODEL_NAME")
+        }
+        context.setSettingBlocking(MODEL_OPTION_KEY.key, remainingOptions)
+        val remainingModels = remainingOptions.map { it.substringAfter(':', "") }.toSet()
+        unreferencedModels(
+            removedOptions.map { it.substringAfter(':', "") }, remainingModels
+        ).forEach { modelName ->
+            if (modelName != BASE_MODEL_NAME && modelName != DEPRECATED_MODEL_NAME) {
+                File(ModelPaths.getModelDirectory(context), "$modelName.gguf").delete()
+            }
+        }
+        runBlocking { ModelPaths.signalReloadModels() }
+    }
+
+    fun deleteResourcesForRemovedLanguage(
+        context: Context,
+        locale: Locale,
+        additionalLocaleStrings: Set<String> = emptySet(),
+        remainingSubtypeStrings: Set<String> = context.getSettingBlocking(SubtypesSetting)
+    ) {
+        deleteImportedFilesForRemovedLanguage(
+            context, locale, FileKind.VoiceInput, additionalLocaleStrings, remainingSubtypeStrings
+        )
+        deleteImportedFilesForRemovedLanguage(
+            context, locale, FileKind.Dictionary, additionalLocaleStrings, remainingSubtypeStrings
+        )
+        deleteTinyASRPackForRemovedLanguage(
+            context, locale, additionalLocaleStrings, remainingSubtypeStrings
+        )
+        deleteTransformerForRemovedLanguage(context, locale, remainingSubtypeStrings)
+        clearResourcePreferences(
+            context, locale, FileKind.Transformer, additionalLocaleStrings, remainingSubtypeStrings
+        )
+        clearVoiceInputPreferences(
+            context, locale, additionalLocaleStrings, remainingSubtypeStrings
+        )
+        GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
+    }
+
+    fun findKeyForLocaleAndKind(context: Context, locale: Locale, kind: FileKind): String? {
+        return preferenceKeysForLocale(context, locale).firstNotNullOfOrNull { key ->
             context.getSetting(kind.preferenceKeyFor(key), "").ifEmpty { null }?.let { key }
-        } ?: return null
-
-        return key
+        }
     }
 
     fun findFileForKind(context: Context, locale: Locale, kind: FileKind): File? {
@@ -577,21 +803,30 @@ object ResourceHelper {
         return file
     }
 
-    fun findTinyASRSelection(context: Context, locale: Locale): TinyASRPackSelection? {
-        val selectedLanguage = context.getSetting(tinyASRPackPreferenceKeyFor(locale), "")
-        return if (selectedLanguage.isNotEmpty()) {
-            tinyASRSelectionForLanguage(selectedLanguage)
-        } else {
-            tinyASRSelectionForLocale(locale)
+    fun findTinyASRSelection(
+        context: Context,
+        locale: Locale,
+        additionalLocaleStrings: Set<String> = emptySet()
+    ): TinyASRPackSelection? {
+        val selectedLanguage = preferenceKeysForLocale(context, locale, additionalLocaleStrings).firstNotNullOfOrNull { key ->
+            context.getSetting(tinyASRPackPreferenceKeyFor(key), "").ifEmpty { null }
         }
+        return selectedLanguage?.let { tinyASRSelectionForLanguage(it) }
+            ?: tinyASRSelectionForLocale(locale)
     }
 
-    fun getVoiceInputEngine(context: Context, locale: Locale): String {
-        val preferred = context.getSetting(voiceInputEnginePreferenceKeyFor(locale), "")
+    fun getVoiceInputEngine(
+        context: Context,
+        locale: Locale,
+        additionalLocaleStrings: Set<String> = emptySet()
+    ): String {
+        val preferred = preferenceKeysForLocale(context, locale, additionalLocaleStrings).firstNotNullOfOrNull { key ->
+            context.getSetting(voiceInputEnginePreferenceKeyFor(key), "").ifEmpty { null }
+        } ?: ""
         if (preferred == VOICE_INPUT_ENGINE_NONE) return VOICE_INPUT_ENGINE_NONE
         if (preferred.isNotEmpty()) return preferred
 
-        val tinyASRSelection = findTinyASRSelection(context, locale)
+        val tinyASRSelection = findTinyASRSelection(context, locale, additionalLocaleStrings)
         return if (tinyASRSelection != null && TinyASRModelLoader(tinyASRSelection).exists(context)) {
             VOICE_INPUT_ENGINE_TINYASR
         } else {
@@ -623,6 +858,83 @@ object ResourceHelper {
         return "$languageName (TinyASR)"
     }
 
+    private fun languageForPack(
+        pack: TinyASRPack,
+        locale: Locale,
+        preferredLanguage: String? = null
+    ): String? {
+        val detectedLanguage = tinyASRSelectionForLocale(locale)?.language
+        return pack.languages.firstOrNull { language ->
+            language.equals(preferredLanguage, ignoreCase = true) ||
+                    language.equals(detectedLanguage, ignoreCase = true) ||
+                    language.equals(locale.language, ignoreCase = true) ||
+                    language.equals(locale.toLanguageTag(), ignoreCase = true)
+        }
+    }
+
+    fun tinyASRImportSelectionError(
+        remote: TinyASRRemoteFile,
+        selection: TinyASRPackSelection?
+    ): String? {
+        val pack = TINYASR_PACKS.firstOrNull {
+            it.remoteFileName.equals(remote.fileName, ignoreCase = true)
+        } ?: return null
+        if (selection != null && selection.pack.fileName != pack.fileName) {
+            return "The selected pack (${selection.pack.fileName}) does not match the imported file (${pack.fileName})."
+        }
+        return null
+    }
+
+    private fun setTinyASRSelection(context: Context, locale: Locale, language: String) {
+        val subtypeLocaleStrings = context.getSettingBlocking(SubtypesSetting)
+            .map { it.substringBefore(':') }
+            .filter { Subtypes.getLocale(it) == locale }
+            .toSet()
+        (preferenceKeysForLocale(context, locale) + subtypeLocaleStrings).distinct().forEach { key ->
+            context.setSettingBlocking(tinyASRPackPreferenceKeyFor(key), language)
+            context.setSettingBlocking(tinyASRPackNamePreferenceKeyFor(key), language)
+            context.setSettingBlocking(voiceInputEnginePreferenceKeyFor(key), VOICE_INPUT_ENGINE_TINYASR)
+        }
+    }
+
+    fun selectTinyASRImport(
+        context: Context,
+        remote: TinyASRRemoteFile,
+        locale: Locale? = null,
+        selection: TinyASRPackSelection? = null
+    ) {
+        val pack = TINYASR_PACKS.firstOrNull {
+            it.remoteFileName.equals(remote.fileName, ignoreCase = true)
+        } ?: return
+
+        if (locale != null && selection != null) {
+            if (selection.pack.fileName == pack.fileName) {
+                setTinyASRSelection(context, locale, selection.language)
+            }
+            return
+        }
+
+        val locales = locale?.let { listOf(it) } ?: activeLocales(context)
+        val localesWithSavedSelection = locales.filter { locale ->
+            preferenceKeysForLocale(context, locale).any { key ->
+                val selectedLanguage = context.getSetting(tinyASRPackPreferenceKeyFor(key), "")
+                selectedLanguage.isNotEmpty() &&
+                        tinyASRSelectionForLanguage(selectedLanguage)?.pack?.fileName == pack.fileName
+            }
+        }
+        val targetLocales = localesWithSavedSelection.ifEmpty {
+            locales.filter { languageForPack(pack, it) != null }
+        }
+
+        targetLocales.forEach { locale ->
+            val preferredLanguage = preferenceKeysForLocale(context, locale).firstNotNullOfOrNull { key ->
+                context.getSetting(tinyASRPackPreferenceKeyFor(key), "").ifEmpty { null }
+            }
+            val language = languageForPack(pack, locale, preferredLanguage) ?: return@forEach
+            setTinyASRSelection(context, locale, language)
+        }
+    }
+
     fun tryOpeningCustomMainDictionaryForLocale(context: Context, locale: Locale): ReadOnlyBinaryDictionary? {
         val file = runBlocking { findFileForKind(context, locale, FileKind.Dictionary) } ?: return null
 
@@ -637,35 +949,36 @@ object ResourceHelper {
     }
 
     fun deleteResourceForLanguage(context: Context, kind: FileKind, locale: Locale) {
-        val setting = kind.preferenceKeyFor(locale.toString())
-        val value = runBlocking { context.getSetting(setting, "") }
-        if(value.isNotBlank()) {
-            val file = File(context.getExternalFilesDir(null), value)
-            file.delete()
-        }
+        val remainingSubtypeStrings = context.getSettingBlocking(SubtypesSetting).filter { serializedSubtype ->
+            Subtypes.getLocale(serializedSubtype.substringBefore(':')) != locale
+        }.toSet()
 
-        if (kind == FileKind.VoiceInput && getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
-            findTinyASRSelection(context, locale)?.let { selection ->
-                val directory = File(context.filesDir, "tinyasr")
-                val remote = selection.pack.remote()
-                listOf(
-                    File(directory, remote.outputName),
-                    File(directory, remote.outputName + ".sha256"),
-                    File(directory, remote.fileName + ".download"),
-                    File(directory, remote.fileName + ".import"),
-                    File(directory, remote.outputName + ".download")
-                ).forEach { it.delete() }
+        when (kind) {
+            FileKind.VoiceInput -> {
+                deleteImportedFilesForRemovedLanguage(
+                    context, locale, kind, emptySet(), remainingSubtypeStrings
+                )
+                if (getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
+                    deleteTinyASRPackForRemovedLanguage(
+                        context, locale, emptySet(), remainingSubtypeStrings
+                    )
+                }
+                clearVoiceInputPreferences(
+                    context, locale, remainingSubtypeStrings = remainingSubtypeStrings
+                )
             }
-        }
-
-        runBlocking { context.setSetting(kind.preferenceKeyFor(locale.toString()), "") }
-        runBlocking { context.setSetting(kind.namePreferenceKeyFor(locale.toString()), "") }
-        if (kind == FileKind.VoiceInput) {
-            runBlocking { context.setSetting(voiceInputEnginePreferenceKeyFor(locale), VOICE_INPUT_ENGINE_NONE) }
-            runBlocking {
-                context.setSetting(tinyASRPackPreferenceKeyFor(locale), "")
-                context.setSetting(tinyASRPackNamePreferenceKeyFor(locale), "")
+            FileKind.Dictionary -> {
+                deleteImportedFilesForRemovedLanguage(
+                    context, locale, kind, emptySet(), remainingSubtypeStrings
+                )
             }
+            FileKind.Transformer -> {
+                deleteTransformerForRemovedLanguage(context, locale, remainingSubtypeStrings)
+                clearResourcePreferences(
+                    context, locale, kind, remainingSubtypeStrings = remainingSubtypeStrings
+                )
+            }
+            FileKind.Invalid -> Unit
         }
 
         GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
@@ -710,9 +1023,19 @@ sealed class ItemBeingImported {
 }
 
 class ImportResourceActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_IMPORT_LOCALE = "org.futo.inputmethod.latin.uix.IMPORT_LOCALE"
+        const val EXTRA_IMPORT_TINYASR_PACK = "org.futo.inputmethod.latin.uix.IMPORT_TINYASR_PACK"
+        const val EXTRA_IMPORT_TINYASR_LANGUAGE = "org.futo.inputmethod.latin.uix.IMPORT_TINYASR_LANGUAGE"
+    }
+
     private val themeOption: MutableState<ThemeOption?> = mutableStateOf(null)
     private val itemBeingImported: MutableState<ItemBeingImported?> = mutableStateOf(null)
     private var uri: Uri? = null
+    private var importLocale: Locale? = null
+    private var importPack: TinyASRPackSelection? = null
+    private var tinyASRImportJob: Job? = null
+    private var resourceImportJob: Job? = null
     private val tinyASRImportError: MutableState<String> = mutableStateOf("")
 
     private fun normalizeFilename(name: String) = name.replace("/", "_").replace(":", "_").replace(" ", "_")
@@ -772,6 +1095,32 @@ class ImportResourceActivity : ComponentActivity() {
         }
     }
 
+    private fun copyImportToFile(importUri: Uri, outputFile: File) {
+        val parent = outputFile.parentFile ?: throw IOException("Invalid output directory")
+        val uniqueId = System.nanoTime()
+        val temporaryFile = File(parent, "${outputFile.name}.$uniqueId.import")
+        val backupFile = File(parent, "${outputFile.name}.$uniqueId.backup")
+        try {
+            contentResolver.openInputStream(importUri)?.use { inputStream ->
+                temporaryFile.outputStream().buffered().use { outputStream ->
+                    inputStream.copyTo(outputStream, 1024)
+                }
+            } ?: throw IOException("Could not open imported file")
+
+            if (outputFile.exists() && !outputFile.renameTo(backupFile)) {
+                throw IOException("Could not replace ${outputFile.name}")
+            }
+            if (!temporaryFile.renameTo(outputFile)) {
+                if (backupFile.exists()) backupFile.renameTo(outputFile)
+                throw IOException("Could not move imported file into place")
+            }
+            backupFile.delete()
+        } finally {
+            temporaryFile.delete()
+            if (!outputFile.exists() && backupFile.exists()) backupFile.renameTo(outputFile)
+        }
+    }
+
     private fun applySetting(fileKind: FileKindAndInfo, inputMethodSubtype: InputMethodSubtype) {
         val item = itemBeingImported.value
         if(item is ItemBeingImported.UserDictFile) {
@@ -780,66 +1129,53 @@ class ImportResourceActivity : ComponentActivity() {
 
         if(item == null) return
 
-        var locale = fileKind.forceLocale ?: inputMethodSubtype.locale
-
+        val locale = fileKind.forceLocale ?: inputMethodSubtype.locale
+        val importUri = uri ?: return
         val sanitizedLocaleForFilename = locale.replace("#", "H")
         val outputFileName = "${fileKind.kind.name.lowercase()}_$sanitizedLocaleForFilename${fileKind.kind.extension()}"
 
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                // This is a special case for now
-                if (fileKind.kind == FileKind.Transformer) {
-                    // 1. Copy file
-                    val contentResolver = applicationContext.contentResolver
-                    val outDirectory = ModelPaths.getModelDirectory(applicationContext)
-                    val outputFile = File(outDirectory, outputFileName)
-                    if (outputFile.exists()) {
-                        outputFile.delete()
-                    }
+        resourceImportJob?.cancel()
+        resourceImportJob = lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (fileKind.kind == FileKind.Transformer) {
+                        val outputFile = File(ModelPaths.getModelDirectory(applicationContext), outputFileName)
+                        copyImportToFile(importUri, outputFile)
+                        val language = localeFromString(locale).language
+                        ModelPaths.updateModelOption(applicationContext, language, outputFile)
+                    } else {
+                        val outputFile = File(applicationContext.getExternalFilesDir(null), outputFileName)
+                        copyImportToFile(importUri, outputFile)
 
-                    contentResolver.openInputStream(uri!!)!!.use { inputStream ->
-                        outputFile.outputStream().use { outputStream ->
-                            inputStream.copyTo(outputStream, 1024)
-                        }
-                    }
-
-                    // 2. Update reference
-                    val language = locale.split("_").first()
-                    ModelPaths.updateModelOption(applicationContext, language, outputFile)
-                } else {
-                    // 1. Copy file
-                    val contentResolver = applicationContext.contentResolver
-                    contentResolver.openInputStream(uri!!)!!.use { inputStream ->
-                        val outputFile =
-                            File(applicationContext.getExternalFilesDir(null), outputFileName)
-                        if(outputFile.exists()) { outputFile.delete() }
-
-                        outputFile.outputStream().use { outputStream ->
-                            inputStream.copyTo(outputStream, 1024)
-                        }
-                    }
-
-                    // 2. Update reference
-                    applicationContext.setSetting(
-                        fileKind.kind.preferenceKeyFor(locale),
-                        outputFileName
-                    )
-                    if (fileKind.kind == FileKind.VoiceInput) {
                         applicationContext.setSetting(
-                            voiceInputEnginePreferenceKeyFor(localeFromString(locale)),
-                            VOICE_INPUT_ENGINE_WHISPER
+                            fileKind.kind.preferenceKeyFor(locale),
+                            outputFileName
                         )
-                    }
-                    fileKind.name?.let {
-                        applicationContext.setSetting(
-                            fileKind.kind.namePreferenceKeyFor(locale),
-                            it
-                        )
+                        if (fileKind.kind == FileKind.VoiceInput) {
+                            applicationContext.setSetting(
+                                voiceInputEnginePreferenceKeyFor(locale),
+                                VOICE_INPUT_ENGINE_WHISPER
+                            )
+                            applicationContext.setSetting(
+                                voiceInputEnginePreferenceKeyFor(localeFromString(locale)),
+                                VOICE_INPUT_ENGINE_WHISPER
+                            )
+                        }
+                        fileKind.name?.let {
+                            applicationContext.setSetting(
+                                fileKind.kind.namePreferenceKeyFor(locale),
+                                it
+                            )
+                        }
                     }
                 }
+                GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
+                finish()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                tinyASRImportError.value = e.message ?: e.javaClass.simpleName
             }
-            GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
-            finish()
         }
     }
 
@@ -904,15 +1240,7 @@ class ImportResourceActivity : ComponentActivity() {
                     Text(tinyASRImportError.value)
                 }
                 Button(onClick = {
-                    lifecycleScope.launch {
-                        try {
-                            importTinyASRFile(applicationContext, uri!!, item.remote)
-                            GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
-                            finish()
-                        } catch (e: Exception) {
-                            tinyASRImportError.value = e.message ?: e.javaClass.simpleName
-                        }
-                    }
+                    importTinyASR(item)
                 }) {
                     Text("Import")
                 }
@@ -930,7 +1258,8 @@ class ImportResourceActivity : ComponentActivity() {
                         inputMethodSubtype
                     )
                 },
-                onCancel = { finish() }
+                onCancel = { finish() },
+                error = tinyASRImportError.value
             )
         }
         is ItemBeingImported.SettingsBackup -> {
@@ -967,7 +1296,8 @@ class ImportResourceActivity : ComponentActivity() {
                         inputMethodSubtype
                     )
                 },
-                onCancel = { finish() }
+                onCancel = { finish() },
+                error = tinyASRImportError.value
             )
         }
         null -> {
@@ -1075,24 +1405,52 @@ class ImportResourceActivity : ComponentActivity() {
         return null
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    private fun importTinyASR(item: ItemBeingImported.TinyASR) {
+        tinyASRImportJob?.cancel()
+        val importUri = uri ?: return
+        val selectionError = ResourceHelper.tinyASRImportSelectionError(item.remote, importPack)
+        if (selectionError != null) {
+            tinyASRImportError.value = selectionError
+            return
+        }
+        tinyASRImportJob = lifecycleScope.launch {
+            try {
+                importTinyASRFile(applicationContext, importUri, item.remote)
+                if (uri != importUri) return@launch
+                ResourceHelper.selectTinyASRImport(
+                    applicationContext, item.remote, importLocale, importPack
+                )
+                GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
+                finish()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (uri == importUri) {
+                    tinyASRImportError.value = e.message ?: e.javaClass.simpleName
+                }
+            }
+        }
+    }
 
-        this.uri = intent?.data!!
-
+    private fun handleIntent(intent: Intent) {
+        val newUri = intent.data ?: return
+        tinyASRImportJob?.cancel()
+        resourceImportJob?.cancel()
+        uri = newUri
+        importLocale = intent.getStringExtra(EXTRA_IMPORT_LOCALE)?.let { localeFromString(it) }
+        val packFileName = intent.getStringExtra(EXTRA_IMPORT_TINYASR_PACK)
+        val language = intent.getStringExtra(EXTRA_IMPORT_TINYASR_LANGUAGE)
+        importPack = packFileName?.let { fileName ->
+            TINYASR_PACKS.firstOrNull { it.fileName.equals(fileName, ignoreCase = true) }?.let { pack ->
+                TinyASRPackSelection(pack, language ?: pack.languages.first())
+            }
+        }
+        tinyASRImportError.value = ""
         itemBeingImported.value = detectItemBeingImported()
 
         val item = itemBeingImported.value
         if (item is ItemBeingImported.TinyASR) {
-            lifecycleScope.launch {
-                try {
-                    importTinyASRFile(applicationContext, uri!!, item.remote)
-                    GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
-                    finish()
-                } catch (e: Exception) {
-                    tinyASRImportError.value = e.message ?: e.javaClass.simpleName
-                }
-            }
+            importTinyASR(item)
         }
         if(item is ItemBeingImported.CustomTheme && DevAutoAcceptThemeImport) {
             if(item.v.config == null) {
@@ -1109,15 +1467,27 @@ class ImportResourceActivity : ComponentActivity() {
             finish()
             return
         }
+        updateContent()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val key = getSetting(THEME_KEY)
+        this.themeOption.value = getThemeOption(this, key).orDefault(this)
+        handleIntent(intent)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 updateContent()
             }
         }
+    }
 
-        val key = getSetting(THEME_KEY)
-        this.themeOption.value = getThemeOption(this, key).orDefault(this)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
     }
 }
 

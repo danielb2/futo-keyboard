@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import org.futo.inputmethod.latin.common.Constants
+import org.futo.inputmethod.latin.uix.ResourceHelper
 import org.futo.inputmethod.latin.uix.SettingsKey
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.getSettingBlocking
@@ -180,15 +181,47 @@ object Subtypes {
     }
 
     fun removeLanguage(context: Context, entry: InputMethodSubtype) {
-        val value = subtypeToString(entry)
+        removeLanguages(context, listOf(entry))
+    }
+
+    fun removeLanguages(context: Context, entries: Collection<InputMethodSubtype>) {
+        if (entries.isEmpty()) return
+
         val currentSetting = context.getSettingBlocking(SubtypesSetting)
+        val valuesToRemove = entries.flatMap { entry ->
+            val value = subtypeToString(entry)
+            listOf(value, value.replace("::", ":"))
+        }.toSet()
+        val remainingSetting = currentSetting.filter { it !in valuesToRemove }.toSet()
+        val removedLocaleStrings = entries.groupBy { getLocale(it) }.mapValues { (locale, _) ->
+            currentSetting.filter {
+                getLocale(convertToSubtype(it).locale) == locale
+            }.map { convertToSubtype(it).locale }.toSet()
+        }
 
-        context.setSettingBlocking(SubtypesSetting.key, currentSetting.filter { it != value && it != value.replace("::", ":") }.toSet())
+        context.setSettingBlocking(SubtypesSetting.key, remainingSetting)
 
-        if(context.getSettingBlocking(ActiveSubtype) == value) {
-            context.setSettingBlocking(ActiveSubtype.key, currentSetting.find {
-                it != value
-            } ?: "")
+        val remainingRawLocales = remainingSetting.map { convertToSubtype(it).locale }.toSet()
+        val multilingualBucket = context.getSettingBlocking(MultilingualBucketSetting)
+        val updatedMultilingualBucket = multilingualBucket.filter { it in remainingRawLocales }.toSet()
+        if (updatedMultilingualBucket != multilingualBucket) {
+            context.setSettingBlocking(MultilingualBucketSetting.key, updatedMultilingualBucket)
+        }
+
+        val activeSubtype = context.getSettingBlocking(ActiveSubtype)
+        if (activeSubtype in valuesToRemove) {
+            context.setSettingBlocking(ActiveSubtype.key, remainingSetting.firstOrNull() ?: "")
+        }
+
+        val remainingLocales = remainingSetting.map {
+            getLocale(convertToSubtype(it).locale)
+        }.toSet()
+        removedLocaleStrings.forEach { (locale, localeStrings) ->
+            if (remainingLocales.none { it == locale }) {
+                ResourceHelper.deleteResourcesForRemovedLanguage(
+                    context, locale, localeStrings, remainingSetting
+                )
+            }
         }
     }
 
