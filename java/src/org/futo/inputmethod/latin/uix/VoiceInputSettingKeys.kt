@@ -78,6 +78,8 @@ val ANIMATE_BUBBLE = SettingsKey(
 
 const val VOICE_INPUT_ENGINE_WHISPER = "whisper"
 const val VOICE_INPUT_ENGINE_TINYASR = "tinyasr"
+/** Internal state used after removal; this is not an engine dropdown option. */
+const val VOICE_INPUT_ENGINE_NONE = "none"
 
 val VOICE_INPUT_ENGINE = SettingsKey(
     key = stringPreferencesKey("voice_input_engine"),

@@ -35,7 +35,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -48,6 +50,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.runBlocking
@@ -57,6 +62,7 @@ import org.futo.inputmethod.latin.Subtypes
 import org.futo.inputmethod.latin.SubtypesSetting
 import org.futo.inputmethod.latin.uix.FileKind
 import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE
+import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_NONE
 import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_TINYASR
 import org.futo.inputmethod.latin.uix.VOICE_INPUT_ENGINE_WHISPER
 import org.futo.inputmethod.latin.uix.voiceInputEnginePreferenceKeyFor
@@ -66,6 +72,8 @@ import org.futo.inputmethod.latin.uix.setSetting
 import org.futo.inputmethod.latin.uix.icon
 import org.futo.inputmethod.latin.uix.kindTitle
 import org.futo.inputmethod.latin.uix.namePreferenceKeyFor
+import org.futo.inputmethod.latin.uix.tinyASRPackNamePreferenceKeyFor
+import org.futo.inputmethod.latin.uix.tinyASRPackPreferenceKeyFor
 import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
 import org.futo.inputmethod.latin.uix.settings.Route
 import org.futo.inputmethod.latin.uix.settings.ScreenTitle
@@ -81,7 +89,9 @@ import org.futo.inputmethod.latin.uix.theme.presets.DynamicDarkTheme
 import org.futo.inputmethod.latin.uix.urlEncode
 import org.futo.inputmethod.latin.utils.Dictionaries
 import org.futo.inputmethod.latin.utils.SubtypeLocaleUtils
+import org.futo.voiceinput.shared.tinyasr.TINYASR_LID
 import org.futo.voiceinput.shared.tinyasr.TINYASR_PACKS
+import org.futo.voiceinput.shared.tinyasr.TINYASR_VAD
 import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
 import org.futo.voiceinput.shared.tinyasr.remote
 import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLocale
@@ -410,6 +420,8 @@ fun ConfirmResourceActionDialog(
     locale: Locale,
     tinyASROptions: List<TinyASRLanguageOption> = emptyList(),
     onExploreTinyASR: (TinyASRLanguageOption) -> Unit = {},
+    onImportTinyASR: (TinyASRLanguageOption) -> Unit = {},
+    initialTinyASRSelection: TinyASRPackSelection? = null,
     engine: String = VOICE_INPUT_ENGINE_WHISPER,
     onEngineSelected: (String) -> Unit = {}
 ) {
@@ -422,8 +434,8 @@ fun ConfirmResourceActionDialog(
     }
 
     val expanded = remember { mutableStateOf(false) }
-    val selectedTinyASROption = remember(locale, tinyASROptions) {
-        val detected = tinyASRSelectionForLocale(locale)
+    val selectedTinyASROption = remember(locale, tinyASROptions, initialTinyASRSelection) {
+        val detected = initialTinyASRSelection ?: tinyASRSelectionForLocale(locale)
         mutableStateOf(
             tinyASROptions.firstOrNull {
                 it.selection.pack.fileName == detected?.pack?.fileName &&
@@ -477,7 +489,12 @@ fun ConfirmResourceActionDialog(
                 if (resourceKind == FileKind.VoiceInput) {
                     Box {
                         TextButton(onClick = { expandedEngine.value = true }) {
-                            Text("Engine: ${if (selectedEngine.value == VOICE_INPUT_ENGINE_TINYASR) "TinyASR" else "Whisper"}")
+                            Text("Engine: ${when (selectedEngine.value) {
+                                VOICE_INPUT_ENGINE_TINYASR -> "TinyASR"
+                                VOICE_INPUT_ENGINE_WHISPER -> "Whisper"
+                                VOICE_INPUT_ENGINE_NONE -> "Not selected"
+                                else -> "Not selected"
+                            }}")
                         }
                         DropdownMenu(
                             expanded = expandedEngine.value,
@@ -524,7 +541,12 @@ fun ConfirmResourceActionDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                onImport()
+                val option = selectedTinyASROption.value
+                if (selectedEngine.value == VOICE_INPUT_ENGINE_TINYASR && tinyASROptions.isNotEmpty() && option != null) {
+                    onImportTinyASR(option)
+                } else {
+                    onImport()
+                }
             }) {
                 Text(
                     if (isCurrentlySet) {
@@ -678,9 +700,21 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
     val resources = LocalResources.current
     val deleteDialogInfo: MutableState<DeleteInfo?> = remember { mutableStateOf(null) }
     val languageDeleteInfo: MutableState<Locale?> = remember { mutableStateOf(null) }
+    val resourceRefresh = remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resourceRefresh.intValue += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val inputMethods = useDataStoreValue(SubtypesSetting)
-    val inputMethodList = remember(inputMethods) {
+    val inputMethodList = remember(inputMethods, resourceRefresh.intValue) {
         Subtypes.layoutsMappedByLanguage(inputMethods)
     }
 
@@ -714,25 +748,46 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
             },
             onDelete = {
                 ResourceHelper.deleteResourceForLanguage(context, info.kind, info.locale)
+                resourceRefresh.intValue += 1
                 deleteDialogInfo.value = null
             },
             onImport = {
                 openModelImporter(context)
                 deleteDialogInfo.value = null
             },
+            onImportTinyASR = { option ->
+                runBlocking {
+                    context.setSetting(tinyASRPackPreferenceKeyFor(info.locale), option.selection.language)
+                    context.setSetting(tinyASRPackNamePreferenceKeyFor(info.locale), option.displayName)
+                    context.setSetting(voiceInputEnginePreferenceKeyFor(info.locale), VOICE_INPUT_ENGINE_TINYASR)
+                }
+                resourceRefresh.intValue += 1
+                openModelImporter(context)
+                deleteDialogInfo.value = null
+            },
+            initialTinyASRSelection = ResourceHelper.findTinyASRSelection(context, info.locale),
             engine = engine,
             onEngineSelected = { newEngine ->
                 runBlocking {
                     context.setSetting(voiceInputEnginePreferenceKeyFor(info.locale), newEngine)
                 }
+                resourceRefresh.intValue += 1
             },
-            tinyASROptions = if (info.kind == FileKind.VoiceInput && engine == VOICE_INPUT_ENGINE_TINYASR) {
+            tinyASROptions = if (info.kind == FileKind.VoiceInput) {
                 tinyASLLanguageOptions
             } else {
                 emptyList()
             },
             onExploreTinyASR = { option ->
+                runBlocking {
+                    context.setSetting(tinyASRPackPreferenceKeyFor(info.locale), option.selection.language)
+                    context.setSetting(tinyASRPackNamePreferenceKeyFor(info.locale), option.displayName)
+                    context.setSetting(voiceInputEnginePreferenceKeyFor(info.locale), VOICE_INPUT_ENGINE_TINYASR)
+                }
+                resourceRefresh.intValue += 1
                 context.openURI(option.selection.pack.remote().url, true)
+                context.openURI(TINYASR_VAD.url, true)
+                context.openURI(TINYASR_LID.url, true)
                 deleteDialogInfo.value = null
             },
 

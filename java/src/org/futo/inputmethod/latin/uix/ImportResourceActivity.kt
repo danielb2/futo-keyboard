@@ -80,6 +80,7 @@ import org.futo.voiceinput.shared.types.ModelLoader
 import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
 import org.futo.voiceinput.shared.tinyasr.TinyASRRemoteFile
 import org.futo.voiceinput.shared.tinyasr.importTinyASRFile
+import org.futo.voiceinput.shared.tinyasr.remote
 import org.futo.voiceinput.shared.tinyasr.tinyASRRemoteFileForName
 import org.futo.voiceinput.shared.tinyasr.TinyASRModelLoader
 import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLocale
@@ -576,7 +577,7 @@ object ResourceHelper {
         return file
     }
 
-    private fun findTinyASRSelection(context: Context, locale: Locale): TinyASRPackSelection? {
+    fun findTinyASRSelection(context: Context, locale: Locale): TinyASRPackSelection? {
         val selectedLanguage = context.getSetting(tinyASRPackPreferenceKeyFor(locale), "")
         return if (selectedLanguage.isNotEmpty()) {
             tinyASRSelectionForLanguage(selectedLanguage)
@@ -587,6 +588,7 @@ object ResourceHelper {
 
     fun getVoiceInputEngine(context: Context, locale: Locale): String {
         val preferred = context.getSetting(voiceInputEnginePreferenceKeyFor(locale), "")
+        if (preferred == VOICE_INPUT_ENGINE_NONE) return VOICE_INPUT_ENGINE_NONE
         if (preferred.isNotEmpty()) return preferred
 
         val tinyASRSelection = findTinyASRSelection(context, locale)
@@ -598,7 +600,9 @@ object ResourceHelper {
     }
 
     fun tryFindingVoiceInputModelForLocale(context: Context, locale: Locale): ModelLoader? {
-        if (getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
+        val engine = getVoiceInputEngine(context, locale)
+        if (engine == VOICE_INPUT_ENGINE_NONE) return null
+        if (engine == VOICE_INPUT_ENGINE_TINYASR) {
             val selection = findTinyASRSelection(context, locale) ?: return null
             return TinyASRModelLoader(selection).takeIf { it.exists(context) }
         }
@@ -640,9 +644,24 @@ object ResourceHelper {
             file.delete()
         }
 
+        if (kind == FileKind.VoiceInput && getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
+            findTinyASRSelection(context, locale)?.let { selection ->
+                val directory = File(context.filesDir, "tinyasr")
+                val remote = selection.pack.remote()
+                listOf(
+                    File(directory, remote.outputName),
+                    File(directory, remote.outputName + ".sha256"),
+                    File(directory, remote.fileName + ".download"),
+                    File(directory, remote.fileName + ".import"),
+                    File(directory, remote.outputName + ".download")
+                ).forEach { it.delete() }
+            }
+        }
+
         runBlocking { context.setSetting(kind.preferenceKeyFor(locale.toString()), "") }
         runBlocking { context.setSetting(kind.namePreferenceKeyFor(locale.toString()), "") }
         if (kind == FileKind.VoiceInput) {
+            runBlocking { context.setSetting(voiceInputEnginePreferenceKeyFor(locale), VOICE_INPUT_ENGINE_NONE) }
             runBlocking {
                 context.setSetting(tinyASRPackPreferenceKeyFor(locale), "")
                 context.setSetting(tinyASRPackNamePreferenceKeyFor(locale), "")
@@ -805,6 +824,12 @@ class ImportResourceActivity : ComponentActivity() {
                         fileKind.kind.preferenceKeyFor(locale),
                         outputFileName
                     )
+                    if (fileKind.kind == FileKind.VoiceInput) {
+                        applicationContext.setSetting(
+                            voiceInputEnginePreferenceKeyFor(localeFromString(locale)),
+                            VOICE_INPUT_ENGINE_WHISPER
+                        )
+                    }
                     fileKind.name?.let {
                         applicationContext.setSetting(
                             fileKind.kind.namePreferenceKeyFor(locale),

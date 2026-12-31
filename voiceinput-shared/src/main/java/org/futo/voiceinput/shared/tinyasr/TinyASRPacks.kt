@@ -257,7 +257,9 @@ class TinyASRModelLoader(
 ) : ModelLoader {
     override val name: Int = R.string.tinyasr_name
 
-    override fun exists(context: Context): Boolean = getRequiredDownloadList(context).isEmpty()
+    override fun exists(context: Context): Boolean {
+        return isCached(File(context.filesDir, "tinyasr"), selection.pack.remote())
+    }
 
     override fun getRequiredDownloadList(context: Context): List<String> {
         val directory = File(context.filesDir, "tinyasr")
