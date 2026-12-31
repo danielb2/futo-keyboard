@@ -22,10 +22,11 @@ class TinyASRPacksTest {
     }
 
     @Test
-    fun defaultsEnglishToSharedEnglishSpanishItalianPortuguesePack() {
+    fun defaultsEnglishAndKhmerToSharedPack() {
         val english = tinyASRSelectionForLocale(Locale.US)
-        assertEquals("en-es-it-pt", english?.pack?.fileName)
-        assertEquals("en-es-it-pt", tinyASRSelectionForLanguage("en")?.pack?.fileName)
+        assertEquals("en-km", english?.pack?.fileName)
+        assertEquals("en-km", tinyASRSelectionForLanguage("en")?.pack?.fileName)
+        assertEquals("en-km", tinyASRSelectionForLocale(Locale.forLanguageTag("km"))?.pack?.fileName)
         listOf("es", "it", "pt").forEach { language ->
             assertEquals(
                 "en-es-it-pt",

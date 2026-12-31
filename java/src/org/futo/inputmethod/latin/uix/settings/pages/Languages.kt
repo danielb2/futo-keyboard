@@ -411,17 +411,12 @@ private fun tinyASRLanguageDisplayName(selection: TinyASRPackSelection): String 
     val otherLanguages = selection.pack.languages
         .filterNot { it.equals(selection.language, ignoreCase = true) }
         .joinToString(", ") { tinyASRLanguageName(it) }
-    val recommendation = if (selection.pack.fileName == "en-es-it-pt" && selection.language == "en") {
-        " — shared English/Spanish/Italian/Portuguese pack"
-    } else {
-        ""
-    }
     val packLanguages = if (otherLanguages.isEmpty()) {
         ""
     } else {
         " (also $otherLanguages)"
     }
-    return "$languageName — ${selection.pack.fileName}$packLanguages$recommendation"
+    return "$languageName — ${selection.pack.fileName}$packLanguages"
 }
 
 @Composable
@@ -560,7 +555,7 @@ fun ConfirmResourceActionDialog(
                         }
                     }
                     Text(
-                        "English, Spanish, Italian, and Portuguese share the en-es-it-pt pack.",
+                        "English and Khmer share the en-km pack.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -760,7 +755,7 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
         TINYASR_PACKS.flatMap { pack ->
             pack.languages
                 .filter { language ->
-                    !language.equals("en", ignoreCase = true) || pack.fileName == "en-es-it-pt"
+                    !language.equals("en", ignoreCase = true) || pack.fileName == "en-km"
                 }
                 .map { language ->
                     val selection = TinyASRPackSelection(pack, language)

@@ -92,7 +92,7 @@ private val PACK_BY_LANGUAGE: Map<String, TinyASRPack> = buildMap {
             put(language.substringBefore('-'), pack)
         }
     }
-    put("en", TINYASR_PACKS.first { it.fileName == "en-es-it-pt" })
+    put("en", TINYASR_PACKS.first { it.fileName == "en-km" })
     put("zh", get("zh-Hans")!!)
     put("no", get("no-Bokmål")!!)
     put("nn", get("no-Nynorsk")!!)
