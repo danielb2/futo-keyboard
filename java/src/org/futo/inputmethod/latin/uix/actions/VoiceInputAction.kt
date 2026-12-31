@@ -84,9 +84,9 @@ fun NoModelInstalled(locale: Locale) {
             enabled = true,
             onClickLabel = null,
             onClick = {
-                val url = if (ResourceHelper.getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
-                    "https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models"
-                } else {
+                    val url = if (ResourceHelper.getVoiceInputEngine(context, locale) == VOICE_INPUT_ENGINE_TINYASR) {
+                        "https://github.com/danielb2/tinyasr/tree/main/models"
+                    } else {
                     "https://keyboard.futo.tech/voice-input-models"
                 }
                 context.openURI(url, true)

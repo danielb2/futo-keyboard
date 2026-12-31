@@ -22,6 +22,19 @@ class TinyASRPacksTest {
     }
 
     @Test
+    fun defaultsEnglishToSharedEnglishSpanishItalianPortuguesePack() {
+        val english = tinyASRSelectionForLocale(Locale.US)
+        assertEquals("en-es-it-pt", english?.pack?.fileName)
+        assertEquals("en-es-it-pt", tinyASRSelectionForLanguage("en")?.pack?.fileName)
+        listOf("es", "it", "pt").forEach { language ->
+            assertEquals(
+                "en-es-it-pt",
+                tinyASRSelectionForLocale(Locale.forLanguageTag(language))?.pack?.fileName
+            )
+        }
+    }
+
+    @Test
     fun prefersDedicatedPackOverMultilingualPack() {
         assertEquals("bn", tinyASRSelectionForLocale(Locale.forLanguageTag("bn"))?.pack?.fileName)
     }
@@ -43,6 +56,12 @@ class TinyASRPacksTest {
     fun acceptsTarGzAliases() {
         assertEquals("en-ru-uk.tzf.gz", tinyASRRemoteFileForName("en-ru-uk.tar.gz")?.fileName)
         assertEquals("en-ru-uk.tzf.gz", tinyASRRemoteFileForName("en-ru-uk.tgz")?.fileName)
+    }
+
+    @Test
+    fun auxiliaryRuntimeFilesAreNotImportable() {
+        assertNull(tinyASRRemoteFileForName("silero_vad.onnx.gz"))
+        assertNull(tinyASRRemoteFileForName("tinylid.bin.gz"))
     }
 
     @Test

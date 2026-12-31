@@ -90,9 +90,7 @@ import org.futo.inputmethod.latin.uix.theme.presets.DynamicDarkTheme
 import org.futo.inputmethod.latin.uix.urlEncode
 import org.futo.inputmethod.latin.utils.Dictionaries
 import org.futo.inputmethod.latin.utils.SubtypeLocaleUtils
-import org.futo.voiceinput.shared.tinyasr.TINYASR_LID
 import org.futo.voiceinput.shared.tinyasr.TINYASR_PACKS
-import org.futo.voiceinput.shared.tinyasr.TINYASR_VAD
 import org.futo.voiceinput.shared.tinyasr.TinyASRPackSelection
 import org.futo.voiceinput.shared.tinyasr.remote
 import org.futo.voiceinput.shared.tinyasr.tinyASRSelectionForLocale
@@ -387,7 +385,7 @@ data class TinyASRLanguageOption(
     val displayName: String
 )
 
-private fun tinyASRLanguageDisplayName(language: String): String {
+private fun tinyASRLanguageName(language: String): String {
     val locale = Locale.forLanguageTag(language)
     val name = locale.getDisplayName()
     val variant = when (language) {
@@ -406,6 +404,24 @@ private fun tinyASRLanguageDisplayName(language: String): String {
         name.isBlank() -> language
         else -> "$name ($language)"
     }
+}
+
+private fun tinyASRLanguageDisplayName(selection: TinyASRPackSelection): String {
+    val languageName = tinyASRLanguageName(selection.language)
+    val otherLanguages = selection.pack.languages
+        .filterNot { it.equals(selection.language, ignoreCase = true) }
+        .joinToString(", ") { tinyASRLanguageName(it) }
+    val recommendation = if (selection.pack.fileName == "en-es-it-pt" && selection.language == "en") {
+        " — shared English/Spanish/Italian/Portuguese pack"
+    } else {
+        ""
+    }
+    val packLanguages = if (otherLanguages.isEmpty()) {
+        ""
+    } else {
+        " (also $otherLanguages)"
+    }
+    return "$languageName — ${selection.pack.fileName}$packLanguages$recommendation"
 }
 
 @Composable
@@ -543,6 +559,10 @@ fun ConfirmResourceActionDialog(
                             }
                         }
                     }
+                    Text(
+                        "English, Spanish, Italian, and Portuguese share the en-es-it-pt pack.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         },
@@ -712,12 +732,18 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
     val deleteDialogInfo: MutableState<DeleteInfo?> = remember { mutableStateOf(null) }
     val languageDeleteInfo: MutableState<Locale?> = remember { mutableStateOf(null) }
     val resourceRefresh = remember { mutableIntStateOf(0) }
+    val pendingTinyASRBrowserImport =
+        remember { mutableStateOf<Pair<Locale, TinyASRPackSelection>?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 resourceRefresh.intValue += 1
+                pendingTinyASRBrowserImport.value?.let { (locale, selection) ->
+                    pendingTinyASRBrowserImport.value = null
+                    openModelImporter(context, locale, selection)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -732,12 +758,17 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
     val multilingualBucket = useDataStore(MultilingualBucketSetting)
     val tinyASLLanguageOptions = remember {
         TINYASR_PACKS.flatMap { pack ->
-            pack.languages.map { language ->
-                TinyASRLanguageOption(
-                    TinyASRPackSelection(pack, language),
-                    tinyASRLanguageDisplayName(language)
-                )
-            }
+            pack.languages
+                .filter { language ->
+                    !language.equals("en", ignoreCase = true) || pack.fileName == "en-es-it-pt"
+                }
+                .map { language ->
+                    val selection = TinyASRPackSelection(pack, language)
+                    TinyASRLanguageOption(
+                        selection,
+                        tinyASRLanguageDisplayName(selection)
+                    )
+                }
         }.sortedBy { it.displayName }
     }
 
@@ -750,7 +781,7 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
             onDismissRequest = { deleteDialogInfo.value = null },
             onExplore = {
                 val exploreUrl = if (info.kind == FileKind.VoiceInput && engine == VOICE_INPUT_ENGINE_TINYASR) {
-                    "https://huggingface.co/TelegramMessenger/TinyASR/tree/main/models"
+                    "https://github.com/danielb2/tinyasr/tree/main/models"
                 } else {
                     info.kind.getAddonUrlForLocale(info.locale)
                 }
@@ -786,13 +817,12 @@ fun LanguagesScreen(navController: NavHostController = rememberNavController()) 
             onExploreTinyASR = { option ->
                 runBlocking {
                     context.setSetting(tinyASRPackPreferenceKeyFor(info.locale), option.selection.language)
-                    context.setSetting(tinyASRPackNamePreferenceKeyFor(info.locale), option.displayName)
+                    context.setSetting(tinyASRPackNamePreferenceKeyFor(info.locale), option.selection.pack.fileName)
                     context.setSetting(voiceInputEnginePreferenceKeyFor(info.locale), VOICE_INPUT_ENGINE_TINYASR)
                 }
                 resourceRefresh.intValue += 1
+                pendingTinyASRBrowserImport.value = info.locale to option.selection
                 context.openURI(option.selection.pack.remote().url, true)
-                context.openURI(TINYASR_VAD.url, true)
-                context.openURI(TINYASR_LID.url, true)
                 deleteDialogInfo.value = null
             },
 

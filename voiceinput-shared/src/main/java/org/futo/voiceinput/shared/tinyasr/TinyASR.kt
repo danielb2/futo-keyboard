@@ -14,10 +14,9 @@ import org.futo.voiceinput.shared.ggml.inferenceContext
 class TinyASR(
     modelPath: String,
     vadPath: String,
-    lidPath: String,
     private val preferredLanguage: String
 ) : ModelInference {
-    private var handle: Long = openNative(modelPath, vadPath, lidPath)
+    private var handle: Long = openNative(modelPath, vadPath)
 
     init {
         if (handle == 0L) {
@@ -74,7 +73,7 @@ class TinyASR(
         handle = 0L
     }
 
-    private external fun openNative(modelPath: String, vadPath: String, lidPath: String): Long
+    private external fun openNative(modelPath: String, vadPath: String): Long
     private external fun inferNative(
         handle: Long,
         samples: FloatArray,

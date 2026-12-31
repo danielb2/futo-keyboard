@@ -15,7 +15,7 @@ import java.util.Locale
 import java.util.zip.GZIPInputStream
 
 private const val TINYASR_MODELS_URL =
-    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/"
+    "https://raw.githubusercontent.com/danielb2/tinyasr/main/models/"
 
 data class TinyASRPack(
     val fileName: String,
@@ -41,11 +41,6 @@ data class TinyASRRemoteFile(
 val TINYASR_VAD = TinyASRRemoteFile(
     "silero_vad.onnx.gz",
     "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
-)
-
-val TINYASR_LID = TinyASRRemoteFile(
-    "tinylid.bin.gz",
-    "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"
 )
 
 /** All quantized packs published at https://huggingface.co/TelegramMessenger/TinyASR. */
@@ -97,6 +92,7 @@ private val PACK_BY_LANGUAGE: Map<String, TinyASRPack> = buildMap {
             put(language.substringBefore('-'), pack)
         }
     }
+    put("en", TINYASR_PACKS.first { it.fileName == "en-es-it-pt" })
     put("zh", get("zh-Hans")!!)
     put("no", get("no-Bokmål")!!)
     put("nn", get("no-Nynorsk")!!)
@@ -127,8 +123,7 @@ fun tinyASRSelectionForLocale(locale: Locale): TinyASRPackSelection? {
 
 private data class TinyASRFiles(
     val pack: File,
-    val vad: File,
-    val lid: File
+    val vad: File
 )
 
 private val downloadLock = Any()
@@ -195,7 +190,34 @@ private fun ensureFile(context: Context, remote: TinyASRRemoteFile): File {
     throw IOException("TinyASR file ${remote.fileName} is not imported. Download it in your browser and import it.")
 }
 
+private fun ensureBundledFile(context: Context, remote: TinyASRRemoteFile): File {
+    val directory = File(context.filesDir, "tinyasr")
+    if (isCached(directory, remote)) {
+        return File(directory, remote.outputName)
+    }
+    if (!directory.exists() && !directory.mkdirs()) {
+        throw IOException("Could not create TinyASR model directory")
+    }
+
+    val compressed = File(directory, "${remote.fileName}.asset")
+    try {
+        context.assets.open("tinyasr/${remote.fileName}.asset").use { input ->
+            compressed.outputStream().buffered().use { output -> input.copyTo(output) }
+        }
+        return installFile(context, remote, compressed)
+    } catch (e: IOException) {
+        throw IOException("Could not install bundled TinyASR file ${remote.fileName}: ${e.message}", e)
+    } finally {
+        compressed.delete()
+    }
+}
+
 fun TinyASRPack.remote(): TinyASRRemoteFile = TinyASRRemoteFile(remoteFileName, checksum)
+
+fun tinyASRFilesToImport(context: Context, selection: TinyASRPackSelection): List<TinyASRRemoteFile> {
+    val directory = File(context.filesDir, "tinyasr")
+    return listOf(selection.pack.remote()).filter { !isCached(directory, it) }
+}
 
 fun tinyASRRemoteFileForName(fileName: String): TinyASRRemoteFile? {
     val normalizedName = when {
@@ -206,11 +228,7 @@ fun tinyASRRemoteFileForName(fileName: String): TinyASRRemoteFile? {
         else -> fileName
     }
     TINYASR_PACKS.firstOrNull { it.remoteFileName.equals(normalizedName, ignoreCase = true) }?.remote()?.let { return it }
-    return when (fileName) {
-        TINYASR_VAD.fileName -> TINYASR_VAD
-        TINYASR_LID.fileName -> TINYASR_LID
-        else -> null
-    }
+    return null
 }
 
 suspend fun importTinyASRFile(context: Context, uri: Uri, remote: TinyASRRemoteFile) {
@@ -240,8 +258,7 @@ suspend fun importTinyASRFile(context: Context, uri: Uri, remote: TinyASRRemoteF
 private fun ensureFiles(context: Context, pack: TinyASRPack): TinyASRFiles {
     return TinyASRFiles(
         ensureFile(context, pack.remote()),
-        ensureFile(context, TINYASR_VAD),
-        ensureFile(context, TINYASR_LID)
+        ensureBundledFile(context, TINYASR_VAD)
     )
 }
 
@@ -263,9 +280,7 @@ class TinyASRModelLoader(
     }
 
     override fun getRequiredDownloadList(context: Context): List<String> {
-        val directory = File(context.filesDir, "tinyasr")
-        return listOf(selection.pack.remote(), TINYASR_VAD, TINYASR_LID)
-            .filter { !isCached(directory, it) }
+        return tinyASRFilesToImport(context, selection)
             .map { "tinyasr/${it.outputName}" }
     }
 
@@ -275,7 +290,6 @@ class TinyASRModelLoader(
             TinyASR(
                 files.pack.absolutePath,
                 files.vad.absolutePath,
-                files.lid.absolutePath,
                 selection.language
             )
         } catch (e: Exception) {

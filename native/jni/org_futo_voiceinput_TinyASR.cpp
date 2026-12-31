@@ -2,13 +2,11 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <vector>
 #include <unistd.h>
 #include <jni.h>
 #include "tinyasr.h"
-#include "tinylid.h"
 #include "defines.h"
 #include "jni_common.h"
 #include "jni_utils.h"
@@ -16,7 +14,6 @@
 
 struct TinyASRModelState {
     tinyasr_models *models = nullptr;
-    TinylidModel *lid = nullptr;
     std::atomic<int> cancel_flag{0};
 };
 
@@ -26,13 +23,6 @@ struct TinyASRWord {
 };
 
 static std::string last_error;
-
-static bool readFile(const char *path, std::vector<uint8_t> &output) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) return false;
-    output.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    return !output.empty();
-}
 
 static std::string lowercase(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
@@ -121,15 +111,6 @@ static std::string selectLanguage(
     for (const auto &language : candidates) {
         if (!candidateList.empty()) candidateList += ',';
         candidateList += language;
-    }
-
-    if (state->lid != nullptr) {
-        char detected[32] = {0};
-        float probability = 0.0f;
-        if (tinylid_detect(state->lid, samples, sampleCount, candidateList.c_str(), detected,
-                           sizeof(detected), &probability) == 1 && detected[0] != '\0') {
-            return detected;
-        }
     }
 
     for (const auto &language : available) {
@@ -242,10 +223,9 @@ static void appendWords(std::string &output, const std::vector<TinyASRWord> &wor
     }
 }
 
-static jlong TinyASR_open(JNIEnv *env, jclass clazz, jstring modelPath, jstring vadPath, jstring lidPath) {
+static jlong TinyASR_open(JNIEnv *env, jclass clazz, jstring modelPath, jstring vadPath) {
     const std::string asr = jstring2string(env, modelPath);
     const std::string vad = jstring2string(env, vadPath);
-    const std::string lid = jstring2string(env, lidPath);
     auto *state = new TinyASRModelState();
     char error[512] = {0};
     last_error.clear();
@@ -258,31 +238,10 @@ static jlong TinyASR_open(JNIEnv *env, jclass clazz, jstring modelPath, jstring 
         return 0;
     }
 
-    std::vector<uint8_t> lidBytes;
-    std::vector<uint8_t> vadBytes;
-    if (!readFile(lid.c_str(), lidBytes) || !readFile(vad.c_str(), vadBytes)) {
-        last_error = "Could not read TinyASR language/VAD files";
-        AKLOGE("%s", last_error.c_str());
-        tinyasr_free(state->models);
-        delete state;
-        return 0;
-    }
-
-    state->lid = tinylid_load(lidBytes.data(), lidBytes.size());
-    if (state->lid == nullptr || tinylid_set_vad(state->lid, vadBytes.data(), vadBytes.size()) != 0) {
-        last_error = "Could not initialize TinyASR language identification";
-        AKLOGE("%s", last_error.c_str());
-        if (state->lid != nullptr) tinylid_free(state->lid);
-        tinyasr_free(state->models);
-        delete state;
-        return 0;
-    }
-
     long processors = sysconf(_SC_NPROCESSORS_ONLN);
     uint32_t threads = processors > 0 ? static_cast<uint32_t>(std::min(processors, 4L)) : 1;
     if (threads == 0) threads = 1;
     tinyasr_set_threads(state->models, threads);
-    tinylid_set_threads(state->lid, threads);
     return reinterpret_cast<jlong>(state);
 }
 
@@ -358,7 +317,6 @@ static jstring TinyASR_error(JNIEnv *env, jclass clazz) {
 static void TinyASR_close(JNIEnv *env, jclass clazz, jlong handle) {
     auto *state = reinterpret_cast<TinyASRModelState *>(handle);
     if (state == nullptr) return;
-    if (state->lid != nullptr) tinylid_free(state->lid);
     if (state->models != nullptr) tinyasr_free(state->models);
     delete state;
 }
@@ -369,7 +327,7 @@ static void TinyASR_cancel(JNIEnv *env, jclass clazz, jlong handle) {
 }
 
 static const JNINativeMethod sMethods[] = {
-        {"openNative", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)J",
+        {"openNative", "(Ljava/lang/String;Ljava/lang/String;)J",
          reinterpret_cast<void *>(TinyASR_open)},
         {"inferNative", "(J[F[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
          reinterpret_cast<void *>(TinyASR_infer)},

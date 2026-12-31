@@ -91,6 +91,7 @@ android {
     sourceSets {
         main {
             res.srcDirs = ['../voiceinput-shared/src/main/res', translationsWithoutEngValues('../translations/voiceinput')]
+            assets.srcDir("$buildDir/generated/tinyasr-assets")
         }
     }
 
@@ -99,6 +100,19 @@ android {
         viewBinding true
         mlModelBinding true
     }
+}
+
+def tinyAsrBundledAssets = layout.buildDirectory.dir('generated/tinyasr-assets')
+tasks.register('prepareTinyAsrBundledAssets', Sync) {
+    from('../native/jni/tinyasr/models') {
+        include 'silero_vad.onnx.gz'
+        rename { fileName -> "${fileName}.asset" }
+        into 'tinyasr'
+    }
+    into(tinyAsrBundledAssets)
+}
+tasks.named('preBuild').configure {
+    dependsOn tasks.named('prepareTinyAsrBundledAssets')
 }
 
 dependencies {

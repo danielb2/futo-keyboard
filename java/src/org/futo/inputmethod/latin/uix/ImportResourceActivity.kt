@@ -811,6 +811,20 @@ object ResourceHelper {
         val selectedLanguage = preferenceKeysForLocale(context, locale, additionalLocaleStrings).firstNotNullOfOrNull { key ->
             context.getSetting(tinyASRPackPreferenceKeyFor(key), "").ifEmpty { null }
         }
+        val selectedPackName = preferenceKeysForLocale(context, locale, additionalLocaleStrings)
+            .firstNotNullOfOrNull { key ->
+                context.getSetting(tinyASRPackNamePreferenceKeyFor(key), "").ifEmpty { null }
+            }
+        val selectedPack = selectedPackName?.let { name ->
+            TINYASR_PACKS.firstOrNull { it.fileName.equals(name, ignoreCase = true) }
+        }
+        if (selectedPack != null && selectedLanguage != null) {
+            return TinyASRPackSelection(
+                selectedPack,
+                selectedPack.languages.firstOrNull { it.equals(selectedLanguage, ignoreCase = true) }
+                    ?: selectedPack.languages.first()
+            )
+        }
         return selectedLanguage?.let { tinyASRSelectionForLanguage(it) }
             ?: tinyASRSelectionForLocale(locale)
     }
@@ -872,27 +886,14 @@ object ResourceHelper {
         }
     }
 
-    fun tinyASRImportSelectionError(
-        remote: TinyASRRemoteFile,
-        selection: TinyASRPackSelection?
-    ): String? {
-        val pack = TINYASR_PACKS.firstOrNull {
-            it.remoteFileName.equals(remote.fileName, ignoreCase = true)
-        } ?: return null
-        if (selection != null && selection.pack.fileName != pack.fileName) {
-            return "The selected pack (${selection.pack.fileName}) does not match the imported file (${pack.fileName})."
-        }
-        return null
-    }
-
-    private fun setTinyASRSelection(context: Context, locale: Locale, language: String) {
+    private fun setTinyASRSelection(context: Context, locale: Locale, selection: TinyASRPackSelection) {
         val subtypeLocaleStrings = context.getSettingBlocking(SubtypesSetting)
             .map { it.substringBefore(':') }
             .filter { Subtypes.getLocale(it) == locale }
             .toSet()
         (preferenceKeysForLocale(context, locale) + subtypeLocaleStrings).distinct().forEach { key ->
-            context.setSettingBlocking(tinyASRPackPreferenceKeyFor(key), language)
-            context.setSettingBlocking(tinyASRPackNamePreferenceKeyFor(key), language)
+            context.setSettingBlocking(tinyASRPackPreferenceKeyFor(key), selection.language)
+            context.setSettingBlocking(tinyASRPackNamePreferenceKeyFor(key), selection.pack.fileName)
             context.setSettingBlocking(voiceInputEnginePreferenceKeyFor(key), VOICE_INPUT_ENGINE_TINYASR)
         }
     }
@@ -908,9 +909,8 @@ object ResourceHelper {
         } ?: return
 
         if (locale != null && selection != null) {
-            if (selection.pack.fileName == pack.fileName) {
-                setTinyASRSelection(context, locale, selection.language)
-            }
+            val language = languageForPack(pack, locale, selection.language) ?: pack.languages.first()
+            setTinyASRSelection(context, locale, TinyASRPackSelection(pack, language))
             return
         }
 
@@ -930,8 +930,8 @@ object ResourceHelper {
             val preferredLanguage = preferenceKeysForLocale(context, locale).firstNotNullOfOrNull { key ->
                 context.getSetting(tinyASRPackPreferenceKeyFor(key), "").ifEmpty { null }
             }
-            val language = languageForPack(pack, locale, preferredLanguage) ?: return@forEach
-            setTinyASRSelection(context, locale, language)
+            val language = languageForPack(pack, locale, preferredLanguage) ?: pack.languages.first()
+            setTinyASRSelection(context, locale, TinyASRPackSelection(pack, language))
         }
     }
 
@@ -1408,11 +1408,6 @@ class ImportResourceActivity : ComponentActivity() {
     private fun importTinyASR(item: ItemBeingImported.TinyASR) {
         tinyASRImportJob?.cancel()
         val importUri = uri ?: return
-        val selectionError = ResourceHelper.tinyASRImportSelectionError(item.remote, importPack)
-        if (selectionError != null) {
-            tinyASRImportError.value = selectionError
-            return
-        }
         tinyASRImportJob = lifecycleScope.launch {
             try {
                 importTinyASRFile(applicationContext, importUri, item.remote)
