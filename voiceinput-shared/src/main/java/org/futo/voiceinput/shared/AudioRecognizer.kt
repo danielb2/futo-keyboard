@@ -25,12 +25,14 @@ import com.konovalov.vad.config.SampleRate
 import com.konovalov.vad.models.VadModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.futo.voiceinput.shared.ggml.InferenceCancelledException
 import org.futo.voiceinput.shared.ggml.InvalidModelException
+import org.futo.voiceinput.shared.ggml.StreamingModelInference
 import org.futo.voiceinput.shared.types.AudioRecognizerListener
 import org.futo.voiceinput.shared.types.InferenceState
 import org.futo.voiceinput.shared.types.Language
@@ -43,6 +45,7 @@ import org.futo.voiceinput.shared.whisper.ModelManager
 import org.futo.voiceinput.shared.whisper.MultiModelRunConfiguration
 import org.futo.voiceinput.shared.whisper.MultiModelRunner
 import org.futo.voiceinput.shared.whisper.isBlankResult
+import org.futo.voiceinput.shared.tinyasr.TinyASRModelLoader
 import java.nio.FloatBuffer
 import java.nio.ShortBuffer
 import kotlin.math.min
@@ -95,7 +98,7 @@ class ModelDoesNotExistException(val models: List<ModelLoader>) : Throwable()
 class AudioRecognizer(
     private val context: Context,
     private val lifecycleScope: LifecycleCoroutineScope,
-    modelManager: ModelManager,
+    private val modelManager: ModelManager,
     private val listener: AudioRecognizerListener,
     private val settings: AudioRecognizerSettings
 ) {
@@ -111,6 +114,8 @@ class AudioRecognizer(
     private var recorderJob: Job? = null
     private var modelJob: Job? = null
     private var loadModelJob: Job? = null
+    private var streamingAudio: Channel<FloatArray>? = null
+    private var streamingJob: Job? = null
 
     private var focusRequest: AudioFocusRequest? = null
 
@@ -222,6 +227,9 @@ class AudioRecognizer(
     fun reset() {
         recorder?.stop()
         recorderJob?.cancel()
+        streamingAudio?.cancel()
+        streamingAudio = null
+        streamingJob?.cancel()
 
         recorder?.release()
         recorder = null
@@ -335,6 +343,8 @@ class AudioRecognizer(
         var numConsecutiveSpeech = 0
 
         val samples = ShortArray(1600)
+        var streamSamples = 0L
+        var nextStreamLog = 16000L
 
         while (isRecording) {
             yield()
@@ -383,7 +393,16 @@ class AudioRecognizer(
                 }
             }
 
-            floatSamples.put(samples.sliceArray(0 until nRead).map { it.toFloat() / Short.MAX_VALUE.toFloat() }.toFloatArray())
+            val chunk = FloatArray(nRead) { samples[it].toFloat() / Short.MAX_VALUE.toFloat() }
+            streamingAudio?.trySend(chunk)
+            if (streamingAudio != null) {
+                streamSamples += nRead
+                if (streamSamples >= nextStreamLog) {
+                    Log.i("TinyASRStream", "microphone queued samples=$streamSamples")
+                    nextStreamLog += 16000L
+                }
+            }
+            floatSamples.put(chunk)
 
             // Don't set hasTalked if the start sound may still be playing, otherwise on some
             // devices the rms just explodes and `hasTalked` is always true
@@ -440,7 +459,16 @@ class AudioRecognizer(
                         }
                         break
                     }
-                    floatSamples.put(samples.sliceArray(0 until nRead2).map { it.toFloat() / Short.MAX_VALUE.toFloat() }.toFloatArray())
+                    val chunk = FloatArray(nRead2) { samples[it].toFloat() / Short.MAX_VALUE.toFloat() }
+                    streamingAudio?.trySend(chunk)
+                    if (streamingAudio != null) {
+                        streamSamples += nRead2
+                        if (streamSamples >= nextStreamLog) {
+                            Log.i("TinyASRStream", "microphone queued samples=$streamSamples")
+                            nextStreamLog += 16000L
+                        }
+                    }
+                    floatSamples.put(chunk)
                 } else {
                     break
                 }
@@ -507,6 +535,9 @@ class AudioRecognizer(
     }
 
     private fun startRecording() {
+        val shouldStream = settings.modelRunConfiguration.primaryModel is TinyASRModelLoader
+        if (shouldStream) Log.i("TinyASRStream", "TinyASR recording started")
+        streamingAudio = if (shouldStream) Channel(Channel.UNLIMITED) else null
         val device = try {
             createRecorderAndJob(settings.recordingConfiguration.preferBluetoothMic)
         } catch (e: SecurityException) {
@@ -530,6 +561,44 @@ class AudioRecognizer(
                         reset()
                         listener.modelLoadingFailed(e.message)
                     }
+                }
+            }
+        }
+
+        if (shouldStream) {
+            val audio = checkNotNull(streamingAudio)
+            streamingJob = lifecycleScope.launch {
+                try {
+                    loadModelJob?.join()
+                    val model = modelManager.obtainModel(settings.modelRunConfiguration.primaryModel)
+                    val streamingModel = model as? StreamingModelInference
+                        ?: throw InvalidModelException("Selected model does not support live streaming")
+                    val result = withContext(Dispatchers.Default) {
+                        streamingModel.stream(
+                            audio,
+                            onPartialResult = { text ->
+                                Log.i("TinyASRStream", "AudioRecognizer received partial chars=${text.length}")
+                                withContext(Dispatchers.Main) {
+                                    listener.partialResult(text)
+                                }
+                            },
+                            onSilence = { processed, silenceMs ->
+                                if (useVAD && silenceMs >= 2000L && processed > 16000L) {
+                                    withContext(Dispatchers.Main) { finish() }
+                                }
+                            }
+                        )
+                    }.trim()
+                    withContext(Dispatchers.Main) {
+                        listener.finished(if (isBlankResult(result)) "" else result)
+                    }
+                } catch (e: InvalidModelException) {
+                    withContext(Dispatchers.Main) {
+                        reset()
+                        listener.modelLoadingFailed(e.message)
+                    }
+                } catch (_: InferenceCancelledException) {
+                    // Cancellation is handled by reset().
                 }
             }
         }
@@ -603,10 +672,16 @@ class AudioRecognizer(
 
         isRecording = false
         recorder?.stop()
+        streamingAudio?.close()
 
         listener.processing()
 
         modelJob = lifecycleScope.launch {
+            if (streamingAudio != null) {
+                streamingJob?.join()
+                streamingAudio = null
+                return@launch
+            }
             withContext(Dispatchers.Default) {
                 runModel()
             }

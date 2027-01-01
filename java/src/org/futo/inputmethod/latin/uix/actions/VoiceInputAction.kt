@@ -1,6 +1,7 @@
 package org.futo.inputmethod.latin.uix.actions
 
 import android.content.Intent
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -272,7 +273,7 @@ private class VoiceInputActionWindow(
     override fun finished(result: String) {
         wasFinished = true
 
-        manager.getLifecycleScope().launch(Dispatchers.Main) {
+        manager.getLifecycleScope().launch(Dispatchers.Main.immediate) {
             val sanitized = ModelOutputSanitizer.sanitize(result, inputTransaction.textContext)
             inputTransaction.commit(sanitized)
             manager.announce(result)
@@ -281,7 +282,8 @@ private class VoiceInputActionWindow(
     }
 
     override fun partialResult(result: String) {
-        manager.getLifecycleScope().launch(Dispatchers.Main) {
+        Log.i("TinyASRStream", "VoiceInputAction received partial chars=${result.length}")
+        manager.getLifecycleScope().launch(Dispatchers.Main.immediate) {
             val sanitized = ModelOutputSanitizer.sanitize(result, inputTransaction.textContext)
             inputTransaction.updatePartial(sanitized)
         }

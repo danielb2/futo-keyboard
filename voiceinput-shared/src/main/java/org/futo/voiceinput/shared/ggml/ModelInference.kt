@@ -15,3 +15,12 @@ interface ModelInference {
     fun cancel()
     suspend fun close()
 }
+
+/** Optional live-audio capability implemented by models that support session streaming. */
+interface StreamingModelInference : ModelInference {
+    suspend fun stream(
+        audio: kotlinx.coroutines.channels.ReceiveChannel<FloatArray>,
+        onPartialResult: suspend (String) -> Unit,
+        onSilence: suspend (processedSamples: Long, trailingSilenceMs: Long) -> Unit
+    ): String
+}

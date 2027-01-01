@@ -1,6 +1,7 @@
 package org.futo.inputmethod.engine.general
 
 import android.view.inputmethod.EditorInfo
+import android.util.Log
 import org.futo.inputmethod.engine.IMEHelper
 import org.futo.inputmethod.engine.IMEInterface
 import org.futo.inputmethod.event.Event
@@ -79,13 +80,17 @@ class ActionInputTransactionIME(val helper: IMEHelper) : IMEInterface, ActionInp
     private var isFinished = false
     private var partialText = ""
     override fun updatePartial(text: String) {
-        if (isFinished || !useComposingMode) return
+        if (isFinished || !useComposingMode) {
+            Log.w("TinyASRStream", "partial rejected finished=$isFinished composingMode=$useComposingMode")
+            return
+        }
         helper.requestCursorUpdate()
         partialText = text
-        ic?.setComposingText(
+        val accepted = ic?.setComposingText(
             partialText,
             1
         )
+        Log.i("TinyASRStream", "partial sent chars=${text.length} accepted=$accepted connection=${ic != null}")
 
         (ic as? InputConnectionInternalComposingWrapper)?.send()
     }

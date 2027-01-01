@@ -2,6 +2,9 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <cstdio>
+#include <pthread.h>
+#include <sched.h>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -23,6 +26,63 @@ struct TinyASRWord {
 };
 
 static std::string last_error;
+
+static cpu_set_t fast_core_set;
+static int fast_core_count = 0;
+static int total_core_count = 0;
+static int inference_thread_count = 1;
+
+static void readCoreTopology() {
+    int capacities[CPU_SETSIZE] = {};
+    int maxCapacity = 0;
+    for (; total_core_count < CPU_SETSIZE; total_core_count++) {
+        char path[80];
+        std::snprintf(path, sizeof(path),
+                      "/sys/devices/system/cpu/cpu%d/cpu_capacity",
+                      total_core_count);
+        FILE *file = std::fopen(path, "r");
+        if (file == nullptr) break;
+        if (std::fscanf(file, "%d", &capacities[total_core_count]) != 1) {
+            capacities[total_core_count] = 0;
+        }
+        std::fclose(file);
+        maxCapacity = std::max(maxCapacity, capacities[total_core_count]);
+    }
+
+    if (maxCapacity <= 0) {
+        const long online = sysconf(_SC_NPROCESSORS_ONLN);
+        inference_thread_count = online > 1
+            ? static_cast<int>(std::min(online, 4L))
+            : 1;
+        return;
+    }
+
+    int nearMaxCores = 0;
+    for (int i = 0; i < total_core_count; i++) {
+        if (capacities[i] * 10 >= maxCapacity * 9) nearMaxCores++;
+    }
+    const int threshold = nearMaxCores >= 2 ? 9 : 6;
+    CPU_ZERO(&fast_core_set);
+    for (int i = 0; i < total_core_count; i++) {
+        if (capacities[i] * 10 >= maxCapacity * threshold) {
+            CPU_SET(i, &fast_core_set);
+            fast_core_count++;
+        }
+    }
+    inference_thread_count = std::max(1, std::min(fast_core_count, 4));
+}
+
+static void initializeCoreTopology() {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, readCoreTopology);
+}
+
+static void pinInferenceThreadToFastCores() {
+    initializeCoreTopology();
+    if (fast_core_count > 0 && fast_core_count < total_core_count) {
+        sched_setaffinity(0, sizeof(fast_core_set), &fast_core_set);
+    }
+}
 
 static std::string lowercase(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
@@ -238,10 +298,8 @@ static jlong TinyASR_open(JNIEnv *env, jclass clazz, jstring modelPath, jstring 
         return 0;
     }
 
-    long processors = sysconf(_SC_NPROCESSORS_ONLN);
-    uint32_t threads = processors > 0 ? static_cast<uint32_t>(std::min(processors, 4L)) : 1;
-    if (threads == 0) threads = 1;
-    tinyasr_set_threads(state->models, threads);
+    initializeCoreTopology();
+    tinyasr_set_threads(state->models, static_cast<uint32_t>(inference_thread_count));
     return reinterpret_cast<jlong>(state);
 }
 
@@ -326,6 +384,57 @@ static void TinyASR_cancel(JNIEnv *env, jclass clazz, jlong handle) {
     if (state != nullptr) state->cancel_flag = 1;
 }
 
+static jstring TinyASR_utf8String(JNIEnv *env, const char *value) {
+    if (value == nullptr) return nullptr;
+    const auto size = static_cast<jsize>(std::strlen(value));
+    jbyteArray bytes = env->NewByteArray(size);
+    if (bytes == nullptr) return nullptr;
+    env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte *>(value));
+    jclass stringClass = env->FindClass("java/lang/String");
+    jmethodID constructor = env->GetMethodID(stringClass, "<init>", "([BLjava/lang/String;)V");
+    return static_cast<jstring>(env->NewObject(stringClass, constructor, bytes,
+                                               env->NewStringUTF("UTF-8")));
+}
+
+static jlong TinyASR_sessionNew(JNIEnv *env, jobject instance, jlong handle, jstring language, jint beam) {
+    auto *state = reinterpret_cast<TinyASRModelState *>(handle);
+    if (state == nullptr || state->models == nullptr) return 0;
+    pinInferenceThreadToFastCores();
+    const std::string lang = jstring2string(env, language);
+    char error[512] = {0};
+    auto *session = tinyasr_session_new(state->models, lang.c_str(), nullptr,
+                                        static_cast<uint32_t>(std::max(1, beam)), 0,
+                                        error, sizeof(error));
+    if (session == nullptr) {
+        AKLOGE("tinyasr_session_new failed: %s", error);
+        return 0;
+    }
+    return reinterpret_cast<jlong>(session);
+}
+
+static jstring TinyASR_sessionPush(JNIEnv *env, jobject instance, jlong handle, jfloatArray samplesArray) {
+    auto *session = reinterpret_cast<tinyasr_session *>(handle);
+    if (session == nullptr || samplesArray == nullptr) return string2jstring(env, "[]");
+    const jsize sampleCount = env->GetArrayLength(samplesArray);
+    jfloat *samples = env->GetFloatArrayElements(samplesArray, nullptr);
+    if (samples == nullptr) return nullptr;
+    const char *events = tinyasr_session_push(session, samples, static_cast<size_t>(sampleCount));
+    env->ReleaseFloatArrayElements(samplesArray, samples, JNI_ABORT);
+    return TinyASR_utf8String(env, events == nullptr ? "[]" : events);
+}
+
+static jstring TinyASR_sessionFinish(JNIEnv *env, jobject instance, jlong handle) {
+    auto *session = reinterpret_cast<tinyasr_session *>(handle);
+    if (session == nullptr) return string2jstring(env, "[]");
+    const char *events = tinyasr_session_finish(session);
+    return TinyASR_utf8String(env, events == nullptr ? "[]" : events);
+}
+
+static void TinyASR_sessionFree(JNIEnv *env, jobject instance, jlong handle) {
+    auto *session = reinterpret_cast<tinyasr_session *>(handle);
+    if (session != nullptr) tinyasr_session_free(session);
+}
+
 static const JNINativeMethod sMethods[] = {
         {"openNative", "(Ljava/lang/String;Ljava/lang/String;)J",
          reinterpret_cast<void *>(TinyASR_open)},
@@ -333,7 +442,11 @@ static const JNINativeMethod sMethods[] = {
          reinterpret_cast<void *>(TinyASR_infer)},
         {"cancelNative", "(J)V", reinterpret_cast<void *>(TinyASR_cancel)},
         {"closeNative", "(J)V", reinterpret_cast<void *>(TinyASR_close)},
-        {"errorNative", "()Ljava/lang/String;", reinterpret_cast<void *>(TinyASR_error)}
+        {"errorNative", "()Ljava/lang/String;", reinterpret_cast<void *>(TinyASR_error)},
+        {"sessionNewNative", "(JLjava/lang/String;I)J", reinterpret_cast<void *>(TinyASR_sessionNew)},
+        {"sessionPushNative", "(J[F)Ljava/lang/String;", reinterpret_cast<void *>(TinyASR_sessionPush)},
+        {"sessionFinishNative", "(J)Ljava/lang/String;", reinterpret_cast<void *>(TinyASR_sessionFinish)},
+        {"sessionFreeNative", "(J)V", reinterpret_cast<void *>(TinyASR_sessionFree)}
 };
 
 namespace voiceinput {
